@@ -58,6 +58,13 @@ export const SpotifyPanel: React.FC<SpotifyPanelProps> = ({
   onStopLiveCapture,
 }) => {
   const [configured, setConfigured] = useState<boolean>(false);
+  const [statusLoading, setStatusLoading] = useState<boolean>(true);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const [missingFlags, setMissingFlags] = useState<{ id: boolean; secret: boolean }>({
+    id: false,
+    secret: false,
+  });
+  const [serverRedirectUri, setServerRedirectUri] = useState<string | null>(null);
   const [connected, setConnected] = useState<boolean>(false);
   const [user, setUser] = useState<SpotifyUser | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -82,20 +89,45 @@ export const SpotifyPanel: React.FC<SpotifyPanelProps> = ({
   };
 
   const fetchAuthStatus = useCallback(async () => {
+    setStatusLoading(true);
+    setStatusError(null);
     try {
       const res = await fetch('/api/auth/status', { credentials: 'include' });
       const contentType = res.headers.get('content-type') ?? '';
-      if (!res.ok || !contentType.includes('application/json')) return;
+      if (!res.ok) {
+        setConfigured(false);
+        setConnected(false);
+        setStatusError(`API /api/auth/status trả lỗi HTTP ${res.status}. Kiểm tra Vercel Function logs.`);
+        return;
+      }
+      if (!contentType.includes('application/json')) {
+        setConfigured(false);
+        setConnected(false);
+        setStatusError('API /api/auth/status không trả về JSON (route /api có thể chưa được deploy).');
+        return;
+      }
       const data = (await res.json()) as {
         configured: boolean;
+        missingClientId?: boolean;
+        missingClientSecret?: boolean;
+        redirectUri?: string;
         connected: boolean;
         user: SpotifyUser | null;
       };
       setConfigured(data.configured);
       setConnected(data.connected);
       setUser(data.user);
+      setMissingFlags({
+        id: Boolean(data.missingClientId),
+        secret: Boolean(data.missingClientSecret),
+      });
+      if (data.redirectUri) setServerRedirectUri(data.redirectUri);
     } catch {
-      // Static environment without auth backend
+      setConfigured(false);
+      setConnected(false);
+      setStatusError('Không thể gọi /api/auth/status từ trình duyệt.');
+    } finally {
+      setStatusLoading(false);
     }
   }, []);
 
@@ -213,10 +245,17 @@ export const SpotifyPanel: React.FC<SpotifyPanelProps> = ({
     setConnecting(true);
     try {
       const res = await fetch('/api/auth/url', { credentials: 'include' });
-      const data = (await res.json()) as { url?: string; error?: string };
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) {
+        setConnecting(false);
+        setError(`API /api/auth/url trả lỗi HTTP ${res.status} (không phải JSON).`);
+        return;
+      }
+      const data = (await res.json()) as { url?: string; redirectUri?: string; error?: string };
+      if (data.redirectUri) setServerRedirectUri(data.redirectUri);
       if (!res.ok || !data.url) {
         setConnecting(false);
-        setError(data.error || 'Chưa lấy được đường dẫn đăng nhập Spotify.');
+        setError(data.error || `Chưa lấy được đường dẫn đăng nhập Spotify (HTTP ${res.status}).`);
         return;
       }
 
@@ -310,7 +349,8 @@ export const SpotifyPanel: React.FC<SpotifyPanelProps> = ({
   };
 
   const callbackUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback';
+    serverRedirectUri ??
+    (typeof window !== 'undefined' ? `${window.location.origin}/auth/callback` : '/auth/callback');
 
   return (
     <section
@@ -356,22 +396,64 @@ export const SpotifyPanel: React.FC<SpotifyPanelProps> = ({
             <button
               type="button"
               onClick={handleConnect}
-              disabled={connecting || !configured}
+              disabled={connecting || statusLoading || !configured}
               className="px-3.5 py-1.5 text-xs font-mono font-semibold bg-[#1DB954] text-[#0A0C0F] hover:bg-[#22D360] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {connecting ? 'Đang kết nối...' : 'Đăng nhập Spotify'}
+              {connecting
+                ? 'Đang kết nối...'
+                : statusLoading
+                  ? 'Đang kiểm tra...'
+                  : 'Đăng nhập Spotify'}
             </button>
           )}
         </div>
       </div>
 
-      {!configured && !connected && (
+      {statusError && !connected && (
+        <div
+          role="alert"
+          className="px-3 py-2 bg-[#1D1214] border border-[#5C262C] text-xs font-mono text-[#FCA5A5] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{statusError}</span>
+          <button
+            type="button"
+            onClick={() => void fetchAuthStatus()}
+            className="px-2 py-0.5 border border-[#7F343C] text-[#FCA5A5] hover:border-[#FCA5A5] cursor-pointer whitespace-nowrap"
+          >
+            Thử lại
+          </button>
+        </div>
+      )}
+
+      {!statusLoading && !statusError && !configured && !connected && (
         <div className="bg-[#0A0C0F] border border-[#202630] px-3 py-2.5 text-xs font-mono text-[#9BA5B4] leading-relaxed">
-          Để bật đăng nhập Spotify Developer: thêm{' '}
-          <span className="text-[#ECEFF4]">SPOTIFY_CLIENT_ID</span> và{' '}
-          <span className="text-[#ECEFF4]">SPOTIFY_CLIENT_SECRET</span> vào{' '}
-          <span className="text-[#E5A93B]">Settings → Secrets</span>, rồi thêm Redirect URI sau vào Spotify Developer Dashboard:{' '}
+          Server chưa đọc được biến môi trường Spotify
+          {missingFlags.id || missingFlags.secret ? (
+            <>
+              {' '}
+              (đang thiếu:{' '}
+              <span className="text-[#FCA5A5]">
+                {[
+                  missingFlags.id ? 'SPOTIFY_CLIENT_ID' : null,
+                  missingFlags.secret ? 'SPOTIFY_CLIENT_SECRET' : null,
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
+              </span>
+              )
+            </>
+          ) : null}
+          . Trên Vercel, hãy kiểm tra cả hai biến đã bật cho <strong className="text-[#ECEFF4]">Production</strong> (và Preview nếu dùng link nhánh) rồi nhấn <strong className="text-[#E5A93B]">Redeploy</strong>. Redirect URI cần khớp chính xác:{' '}
           <span className="text-[#38BDF8] select-all break-all">{callbackUrl}</span>
+        </div>
+      )}
+
+      {!statusLoading && !statusError && configured && !connected && (
+        <div className="bg-[#0A0C0F] border border-[#202630] px-3 py-2 text-[11px] font-mono text-[#7C8798] leading-relaxed">
+          Redirect URI đang gửi cho Spotify:{' '}
+          <span className="text-[#38BDF8] select-all break-all">{callbackUrl}</span>
+          {' · '}Ở chế độ Development, nhớ thêm email tài khoản Spotify vào mục{' '}
+          <span className="text-[#CBD5E1]">User Management</span> trên Spotify Developer Dashboard.
         </div>
       )}
 

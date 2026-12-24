@@ -48,3 +48,20 @@
   - `server.ts`: Thêm route Spotify (`/api/auth/url`, `/auth/callback`, `/auth/callback/`, `/api/auth/status`, `/api/auth/logout`, `/api/spotify/token`, `/api/spotify/search`, `/api/spotify/play`); nâng cấp `/api/youtube-audio` ưu tiên WebM/Opus, hỗ trợ `?format=webm|mp4`, `?download=1` (`Content-Disposition: attachment`) và `Content-Length`.
   - `api/youtube-info.ts` & `api/youtube-audio.ts`: Đồng bộ `?format=webm|mp4`, `downloadUrl` và `?download=1` cho Vercel.
   - `src/lib/jackAudioEngine.ts`, `src/types/audio.ts`, `src/components/SpotifyPanel.tsx`, `src/components/SourceToolbar.tsx`, `src/App.tsx`: Hỗ trợ `connectLiveStream` qua `getDisplayMedia` để đưa âm thanh trực tiếp từ tab Spotify/YouTube vào ma trận DSP 2×2, giao diện đăng nhập/tìm/phát Spotify Web Playback SDK, nút tải audio YouTube trực tiếp và tự thử lại định dạng WebM → MP4 khi giải mã.
+
+## Lần 8 — Thêm Vercel Serverless Functions không trạng thái cho Spotify OAuth
+- Thời điểm: Follow-up turn (Giải đáp và sửa lỗi không đăng nhập được Spotify khi deploy Vercel)
+- Thay đổi:
+  - `api/auth/url.ts`, `api/auth/callback.ts`, `api/auth/status.ts`, `api/auth/logout.ts`: Chuyển toàn bộ luồng OAuth Spotify lên Vercel Serverless (CSRF `state` ký HMAC-SHA256 không cần bộ nhớ chung, phiên mã hóa AES-256-GCM trong cookie `HttpOnly; Secure; SameSite=None`, kiểm tra `Origin` trên `POST`).
+  - `api/spotify/token.ts`, `api/spotify/search.ts`, `api/spotify/play.ts`: Proxy token refresh, tìm kiếm và phát nhạc qua Web Playback SDK trên Vercel.
+  - `vercel.json`: Rewrite `/auth/callback` và `/auth/callback/` -> `/api/auth/callback` để Spotify callback hoạt động đúng.
+
+## Lần 9 — Sửa lỗi TS2688 trên Vercel và tăng chẩn đoán đăng nhập Spotify OAuth
+- Thời điểm: Follow-up turn (Sau log deploy commit `d02bdc2` và phản hồi vẫn chưa đăng nhập được Spotify trên Vercel)
+- Thay đổi:
+  - `api/tsconfig.json`: Tạo cấu hình TypeScript riêng với `"types": ["node"]` để Vercel không báo `error TS2688: Cannot find type definition file for 'vite/client'` khi biên dịch `/api/*`.
+  - `vercel.json`: Gỡ rule tự rewrite `/api/(.*)` -> `/api/$1` dư thừa.
+  - `vite.config.ts`: Thay `__dirname` bằng `import.meta.dirname` để hết cảnh báo Vite 8 native loader.
+  - `api/auth/url.ts`, `api/auth/callback.ts`, `api/auth/status.ts`, `api/auth/logout.ts`, `api/spotify/token.ts`, `api/spotify/search.ts`, `api/spotify/play.ts`: Tách giá trị đầu tiên của `x-forwarded-host`/`x-forwarded-proto` nếu có dấu phẩy, bọc `decodeURIComponent` trong `try/catch` tránh lỗi 500 từ cookie lạ, đổi cookie `oauth_state_nonce` sang `Path=/`, giữ hiển thị lỗi khi `!window.opener`, phát hiện HTTP 403 tài khoản chưa thêm vào User Management và trả chi tiết lỗi gốc từ Spotify / lý do xác thực state không hợp lệ.
+  - `src/components/SpotifyPanel.tsx`: Hiển thị rõ lỗi HTTP nếu `/api/auth/status` hoặc `/api/auth/url` lỗi, hiển thị biến môi trường nào đang thiếu (`SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`), hiển thị đúng `redirectUri` server gửi đi và nhắc kiểm tra mục User Management trên Spotify Developer Dashboard.
+

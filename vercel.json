@@ -1,11 +1,15 @@
 {
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
+      "source": "/auth/callback",
+      "destination": "/api/auth/callback"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/auth/callback/",
+      "destination": "/api/auth/callback"
+    },
+    {
+      "source": "/((?!api/|auth/callback).*)",
       "destination": "/index.html"
     }
   ]
