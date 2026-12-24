@@ -1,0 +1,17 @@
+# Nhật ký thay đổi & Khôi phục (Rollback Log) — JackLab 3.5
+
+## Lần 1 — Khởi tạo dự án JackLab 3.5
+- Thời điểm: Phiên khởi tạo (Sau khi duyệt implementation_plan.md)
+- Thay đổi:
+  - `metadata.json`: Đặt tên `JackLab 3.5` và mô tả tiếng Việt.
+  - `index.html`: Cập nhật `lang="vi"`, `class="dark"`, title/meta OG, nhúng Google Fonts (`Chakra Petch`, `IBM Plex Sans`, `IBM Plex Mono`).
+  - `package.json`: Chuyển `dev` sang `tsx server.ts`, thêm `start`: `node server.ts`.
+  - `src/index.css`: Khai báo bảng màu obsidian/slate/amber/cyan (`#0A0C0F`, `#111419`, `#171B22`, `#262C36`, `#E5A93B`, `#38BDF8`), ép góc vuông sắc nét `border-radius: 0px` toàn cục, focus-visible hổ phách chuẩn WCAG, slider phòng lab và hỗ trợ `prefers-reduced-motion`.
+
+## Lần 2 — Hoàn thiện server, Web Audio DSP engine và toàn bộ giao diện
+- Thời điểm: Phiên khởi tạo (Build trọn bộ chức năng theo kế hoạch đã duyệt)
+- Thay đổi:
+  - `server.ts`: Express server chạy cổng 3000 với Vite middleware (dev), endpoint `/api/youtube-info` và `/api/youtube-audio` (kiểm tra chặt domain YouTube, regex videoId 11 ký tự, chặn SSRF chỉ cho phép `*.googlevideo.com`, timeout và giới hạn 25 MB, fallback embed an toàn).
+  - `src/types/audio.ts` & `src/lib/presets.ts`: Định nghĩa 7 preset lỗi từ 2 file PDF (`seated`, `tip_open`, `ring_open`, `ground_open`, `trrs_mismatch`, `mono_bridge`, `intermittent`), hàm ánh xạ vật lý độ cắm lỏng `0..1` và bảng so sánh phương pháp.
+  - `src/lib/demoSignals.ts`, `src/lib/wavExport.ts`, `src/lib/jackAudioEngine.ts`: Bộ tạo 3 tín hiệu stereo test mẫu, engine Web Audio API thời gian thực (ma trận 2×2, Biquad EQ trở kháng, trễ pha, tiếng lách tách/ngắt quãng, crossfade A/B mượt 15ms) và xuất WAV 16-bit offline.
+  - `src/components/*` & `src/App.tsx`: Header 3 vùng chuẩn, thanh nạp nguồn (File/YouTube/Demo), sân khấu kéo rút jack 3.5 mm TRS/TRRS trực tiếp, sơ đồ mạch tương đương SVG động, dao động ký kép HiDPI + Mid/Side + tương quan pha, bảng chỉnh ma trận 2×2 (lưu preset `localStorage`) và 2 bảng đối chiếu kỹ thuật.

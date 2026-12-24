@@ -1,0 +1,6 @@
+{
+  "name": "JackLab 3.5",
+  "description": "Trình mô phỏng hiện tượng cắm lỏng jack 3.5 mm (TRS/TRRS, CTIA/OMTP) với ma trận DSP 2×2 thời gian thực, sơ đồ mạch tương đương, oscilloscope kép và so sánh A/B.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
