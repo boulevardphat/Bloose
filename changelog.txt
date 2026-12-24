@@ -33,3 +33,10 @@
   - `src/lib/presets.ts`: Thêm `JACK_DETENTS` (7 nấc: `0%` Kín, `16%` Sai TRRS, `32%` Chập L+R, `48%` Mất GND, `66%` Mất Tip, `83%` Mất Ring, `100%` Chập chờn) và `findNearestDetent`; đồng bộ `depth` của `FAULT_PRESETS` với từng nấc.
   - `src/components/JackStage.tsx`: Nâng cấp thước đo trên SVG thành các vạch nấc N1–N7 có thể bấm trực tiếp, thêm hàng 7 nút nấc lỗi ngay dưới jack, bật mặc định chế độ **Khóa nấc · Bật** (có nút chuyển sang **Kéo tự do**), kéo đầu cắm hoặc bấm phím mũi tên sẽ nhảy khớp và kích hoạt đúng preset bên khung Fault Presets.
   - `src/App.tsx`: Thêm state `snapMode` (mặc định `true`) và `handleSelectDetent` đồng bộ hai chiều giữa jack 3.5 mm và khung Fault Presets.
+
+## Lần 6 — Khắc phục kết nối server YouTube trên cả AI Studio & Vercel
+- Thời điểm: Follow-up turn (Sau phản hồi người dùng "youtube không kết nối server được")
+- Thay đổi:
+  - `server.ts`: Cập nhật Innertube client từ `ANDROID 19.09.37` (HTTP 400) sang `ANDROID_VR 1.60.19` (HTTP 200, trả trực tiếp luồng `audio/mp4` / `audio/webm` không mã hóa) và đồng bộ `User-Agent` khi proxy stream.
+  - `api/youtube-info.ts`, `api/youtube-audio.ts`, `vercel.json`: Tạo Vercel Serverless Functions độc lập (giới hạn 4 MB an toàn dưới mức trần 4.5 MB của Vercel) và cấu hình rewrite để `/api/*` hoạt động khi deploy trên Vercel.
+  - `src/lib/youtube.ts` & `src/App.tsx`: Phân tích ID YouTube ngay phía client, kiểm tra `content-type` trước khi đọc JSON để tránh lỗi 404 HTML, và tự động fallback sang trình phát YouTube tham chiếu kèm oEmbed nếu môi trường server không trả luồng audio.

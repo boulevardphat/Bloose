@@ -15,6 +15,7 @@ import { DEMO_TRACKS, generateDemoBuffer } from './lib/demoSignals';
 import { audioEngine } from './lib/jackAudioEngine';
 import { FAULT_PRESETS, deriveSimulationFromDepth } from './lib/presets';
 import { renderProcessedWav } from './lib/wavExport';
+import { buildYouTubeEmbedUrl, extractYouTubeVideoId } from './lib/youtube';
 import type {
   AudioSourceInfo,
   BypassMode,
@@ -214,84 +215,122 @@ export default function App() {
     }
   }, []);
 
-  const handleLoadYouTube = useCallback(
-    async (rawUrl: string) => {
-      setSourceError(null);
-      setIsLoadingSource(true);
+  const handleLoadYouTube = useCallback(async (rawUrl: string) => {
+    setSourceError(null);
+    const localVideoId = extractYouTubeVideoId(rawUrl);
+    if (!localVideoId) {
+      setSourceError(
+        'Link YouTube không hợp lệ. Vui lòng dán URL dạng youtube.com/watch?v=... hoặc youtu.be/...',
+      );
+      return;
+    }
+
+    setIsLoadingSource(true);
+    type YouTubeInfoPayload = {
+      ok: boolean;
+      error?: string;
+      videoId?: string;
+      title?: string;
+      author?: string;
+      embedUrl?: string;
+      thumbnailUrl?: string;
+      audioAvailable?: boolean;
+      audioProxyUrl?: string | null;
+      fallbackReason?: string | null;
+    };
+
+    const info: YouTubeInfoPayload | null = await (async () => {
       try {
         const infoRes = await fetch(`/api/youtube-info?url=${encodeURIComponent(rawUrl)}`);
-        const info = (await infoRes.json()) as {
-          ok: boolean;
-          error?: string;
-          videoId?: string;
-          title?: string;
-          author?: string;
-          embedUrl?: string;
-          thumbnailUrl?: string;
-          audioAvailable?: boolean;
-          audioProxyUrl?: string | null;
-          fallbackReason?: string | null;
-        };
-
-        if (!info.ok || !info.videoId) {
-          setSourceError(info.error ?? 'Link YouTube không hợp lệ.');
-          return;
+        const contentType = infoRes.headers.get('content-type') ?? '';
+        if (contentType.includes('application/json')) {
+          return (await infoRes.json()) as YouTubeInfoPayload;
         }
-
-        // Attempt direct server-proxied audio stream for real-time DSP
-        if (info.audioAvailable && info.audioProxyUrl) {
-          try {
-            const audioRes = await fetch(info.audioProxyUrl);
-            if (audioRes.ok) {
-              const bytes = await audioRes.arrayBuffer();
-              const ctx = audioEngine.ensureContext();
-              const decoded = await ctx.decodeAudioData(bytes.slice(0));
-              audioEngine.setBuffer(decoded, true);
-              demoLoadedRef.current = true;
-              setSource({
-                kind: 'youtube-stream',
-                videoId: info.videoId,
-                title: info.title ?? `YouTube (${info.videoId})`,
-                subtitle: `${info.author ?? 'YouTube'} · DSP qua server`,
-                duration: decoded.duration,
-                sampleRate: decoded.sampleRate,
-                channels: decoded.numberOfChannels,
-                thumbnailUrl: info.thumbnailUrl,
-              });
-              setCurrentTime(0);
-              setIsPlaying(true);
-              return;
-            }
-          } catch {
-            // Fall through cleanly to embedded reference mode
-          }
-        }
-
-        // Graceful fallback: pause local DSP audio & show YouTube reference player
-        audioEngine.pause();
-        setIsPlaying(false);
-        setSource({
-          kind: 'youtube-embed',
-          videoId: info.videoId,
-          title: info.title ?? `YouTube (${info.videoId})`,
-          subtitle: info.author ?? 'YouTube',
-          duration: 0,
-          sampleRate: 0,
-          channels: 2,
-          embedUrl: info.embedUrl,
-          thumbnailUrl: info.thumbnailUrl,
-          fallbackReason:
-            info.fallbackReason ??
-            'Server không thể trích xuất luồng audio trực tiếp từ video này. Bạn có thể nghe tham chiếu ở đây hoặc chọn file âm thanh nội bộ để chạy full DSP 2×2.',
-        });
+        return null;
       } catch {
-        setSourceError('Lỗi kết nối tới server khi kiểm tra link YouTube.');
-      } finally {
-        setIsLoadingSource(false);
+        return null;
       }
-    },
-    [],
-  );
+    })();
+
+    try {
+      if (info && !info.ok && info.error) {
+        setSourceError(info.error);
+        return;
+      }
+
+      const videoId = info?.videoId ?? localVideoId;
+      let title = info?.title ?? `YouTube (${videoId})`;
+      let author = info?.author ?? 'YouTube';
+      const embedUrl = info?.embedUrl ?? buildYouTubeEmbedUrl(videoId);
+      const thumbnailUrl = info?.thumbnailUrl ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+      // Attempt direct server-proxied audio stream for real-time DSP
+      if (info?.audioAvailable && info.audioProxyUrl) {
+        try {
+          const audioRes = await fetch(info.audioProxyUrl);
+          const audioType = audioRes.headers.get('content-type') ?? '';
+          if (audioRes.ok && audioType.startsWith('audio/')) {
+            const bytes = await audioRes.arrayBuffer();
+            const ctx = audioEngine.ensureContext();
+            const decoded = await ctx.decodeAudioData(bytes.slice(0));
+            audioEngine.setBuffer(decoded, true);
+            demoLoadedRef.current = true;
+            setSource({
+              kind: 'youtube-stream',
+              videoId,
+              title,
+              subtitle: `${author} · DSP qua server`,
+              duration: decoded.duration,
+              sampleRate: decoded.sampleRate,
+              channels: decoded.numberOfChannels,
+              thumbnailUrl,
+            });
+            setCurrentTime(0);
+            setIsPlaying(true);
+            return;
+          }
+        } catch {
+          // Fall through cleanly to embedded reference mode
+        }
+      }
+
+      // If /api was unreachable, try best-effort public oEmbed metadata directly from browser
+      if (!info) {
+        try {
+          const oe = await fetch(
+            `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+          );
+          if (oe.ok) {
+            const meta = (await oe.json()) as { title?: string; author_name?: string };
+            if (meta.title) title = meta.title;
+            if (meta.author_name) author = meta.author_name;
+          }
+        } catch {
+          // Ignore CORS/network errors
+        }
+      }
+
+      // Graceful fallback: pause local DSP audio & show YouTube reference player
+      audioEngine.pause();
+      setIsPlaying(false);
+      setSource({
+        kind: 'youtube-embed',
+        videoId,
+        title,
+        subtitle: author,
+        duration: 0,
+        sampleRate: 0,
+        channels: 2,
+        embedUrl,
+        thumbnailUrl,
+        fallbackReason:
+          info?.fallbackReason ??
+          'Máy chủ chưa trả luồng audio trực tiếp cho video này. Bạn có thể nghe tham chiếu ở khung bên dưới hoặc chọn file âm thanh nội bộ để chạy full DSP 2×2.',
+      });
+    } finally {
+      setIsLoadingSource(false);
+    }
+  }, []);
 
   const handleDismissEmbed = useCallback(() => {
     ensureDemoLoaded('vocal_backing', false);

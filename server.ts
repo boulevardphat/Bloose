@@ -111,17 +111,18 @@ async function tryResolveAudioStream(videoId: string): Promise<{
 
   const clients = [
     {
-      clientName: 'ANDROID',
-      clientVersion: '19.09.37',
-      androidSdkVersion: 30,
-      userAgent: 'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
+      clientName: 'ANDROID_VR',
+      clientVersion: '1.60.19',
+      androidSdkVersion: 32,
+      userAgent:
+        'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
     },
     {
       clientName: 'IOS',
-      clientVersion: '19.29.1',
+      clientVersion: '20.10.4',
       deviceMake: 'Apple',
       deviceModel: 'iPhone16,2',
-      userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)',
+      userAgent: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
     },
   ];
 
@@ -328,7 +329,7 @@ async function startServer(): Promise<void> {
     try {
       const upstream = await fetch(url, {
         headers: {
-          'User-Agent': 'Mozilla/5.0',
+          'User-Agent': 'com.google.android.apps.youtube.vr.oculus/1.60.19',
           Range: `bytes=0-${MAX_AUDIO_BYTES - 1}`,
         },
         signal: controller.signal,
