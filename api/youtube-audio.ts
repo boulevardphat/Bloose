@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
-const MAX_VERCEL_AUDIO_BYTES = 4 * 1024 * 1024; // Keep under Vercel 4.5 MB limit
+const MAX_VERCEL_AUDIO_BYTES = 4 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 10000;
 
 function isAllowedMediaHost(rawUrl: string): boolean {
@@ -24,6 +24,10 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const reqUrl = new URL(req.url ?? '/', 'https://localhost');
   const videoId = (reqUrl.searchParams.get('v') ?? '').trim();
+  const fmtParam = reqUrl.searchParams.get('format');
+  const preferredFormat: 'auto' | 'webm' | 'mp4' =
+    fmtParam === 'webm' ? 'webm' : fmtParam === 'mp4' ? 'mp4' : 'auto';
+  const isDownload = reqUrl.searchParams.get('download') === '1';
 
   if (!VIDEO_ID_REGEX.test(videoId)) {
     sendJson(res, 400, { ok: false, error: 'Mã video YouTube không hợp lệ.' });
@@ -94,15 +98,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           len <= MAX_VERCEL_AUDIO_BYTES
         );
       })
-      .map((f) => ({
-        url: f.url,
-        mimeType: f.mimeType.split(';')[0] ?? 'audio/mp4',
-        bitrate: typeof f.bitrate === 'number' ? f.bitrate : 0,
-      }))
+      .map((f) => {
+        const baseMime = f.mimeType.split(';')[0] ?? 'audio/mp4';
+        return {
+          url: f.url,
+          mimeType: baseMime,
+          ext: baseMime.includes('webm') ? ('webm' as const) : ('m4a' as const),
+          bitrate: typeof f.bitrate === 'number' ? f.bitrate : 0,
+          contentLength: f.contentLength ? Number.parseInt(f.contentLength, 10) : 0,
+        };
+      })
       .sort((a, b) => {
-        const aMp4 = a.mimeType.includes('mp4') ? 1 : 0;
-        const bMp4 = b.mimeType.includes('mp4') ? 1 : 0;
-        if (aMp4 !== bMp4) return bMp4 - aMp4;
+        if (preferredFormat === 'mp4' && a.ext !== b.ext) return a.ext === 'm4a' ? -1 : 1;
+        if (preferredFormat !== 'mp4' && a.ext !== b.ext) return a.ext === 'webm' ? -1 : 1;
         return b.bitrate - a.bitrate;
       });
 
@@ -136,8 +144,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     res.statusCode = 200;
     res.setHeader('Content-Type', chosen.mimeType);
+    res.setHeader('Content-Length', String(arrayBuf.byteLength));
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (isDownload) {
+      res.setHeader('Content-Disposition', `attachment; filename="jacklab-${videoId}.${chosen.ext}"`);
+    }
     res.end(Buffer.from(arrayBuf));
   } catch {
     clearTimeout(timeout);

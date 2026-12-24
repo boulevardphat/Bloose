@@ -194,6 +194,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     embedUrl,
     audioAvailable,
     audioProxyUrl: audioAvailable ? `/api/youtube-audio?v=${encodeURIComponent(videoId)}` : null,
+    downloadUrl: audioAvailable
+      ? `/api/youtube-audio?v=${encodeURIComponent(videoId)}&download=1`
+      : null,
     fallbackReason,
   });
 }

@@ -1,8 +1,23 @@
-import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import cookieParser from 'cookie-parser';
+import express from 'express';
 import { createServer as createViteServer } from 'vite';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSpotifySession,
+  getRedirectUri,
+  getSpotifySession,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveSpotifySession,
+  type SpotifySessionEntry,
+} from './server/oauthHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,13 +34,36 @@ const VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/;
 const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB safety cap
 const FETCH_TIMEOUT_MS = 8500;
 
+const SPOTIFY_AUTHORIZE_URL = 'https://accounts.spotify.com/authorize';
+const SPOTIFY_TOKEN_URL = 'https://accounts.spotify.com/api/token';
+const SPOTIFY_SCOPES = [
+  'streaming',
+  'user-read-email',
+  'user-read-private',
+  'user-read-playback-state',
+  'user-modify-playback-state',
+  'user-library-read',
+  'playlist-read-private',
+].join(' ');
+
+const BASE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true, // Required for SameSite=None
+  sameSite: 'none' as const, // Required inside AI Studio cross-origin iframe
+  path: '/',
+};
+
+const STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+
 function extractYouTubeVideoId(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;
-
-  if (VIDEO_ID_REGEX.test(trimmed)) {
-    return trimmed;
-  }
+  if (VIDEO_ID_REGEX.test(trimmed)) return trimmed;
 
   let parsed: URL;
   try {
@@ -34,14 +72,9 @@ function extractYouTubeVideoId(rawInput: string): string | null {
     return null;
   }
 
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return null;
-  }
-
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   const host = parsed.hostname.toLowerCase();
-  if (!ALLOWED_YT_HOSTS.has(host)) {
-    return null;
-  }
+  if (!ALLOWED_YT_HOSTS.has(host)) return null;
 
   if (host === 'youtu.be') {
     const id = parsed.pathname.split('/').filter(Boolean)[0] ?? '';
@@ -49,9 +82,7 @@ function extractYouTubeVideoId(rawInput: string): string | null {
   }
 
   const vParam = parsed.searchParams.get('v');
-  if (vParam && VIDEO_ID_REGEX.test(vParam)) {
-    return vParam;
-  }
+  if (vParam && VIDEO_ID_REGEX.test(vParam)) return vParam;
 
   const segments = parsed.pathname.split('/').filter(Boolean);
   if (
@@ -60,16 +91,13 @@ function extractYouTubeVideoId(rawInput: string): string | null {
   ) {
     return VIDEO_ID_REGEX.test(segments[1]) ? segments[1] : null;
   }
-
   return null;
 }
 
 function isAllowedMediaHost(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    return host.endsWith('.googlevideo.com');
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase().endsWith('.googlevideo.com');
   } catch {
     return false;
   }
@@ -88,6 +116,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
 interface AudioCandidate {
   url: string;
   mimeType: string;
+  ext: 'm4a' | 'webm';
   bitrate: number;
   contentLength: number;
 }
@@ -100,8 +129,12 @@ interface InnertubeFormat {
   itag?: number;
 }
 
-async function tryResolveAudioStream(videoId: string): Promise<{
+async function tryResolveAudioStream(
+  videoId: string,
+  preferredFormat: 'auto' | 'webm' | 'mp4' = 'auto',
+): Promise<{
   candidate?: AudioCandidate;
+  availableFormats?: Array<{ ext: 'm4a' | 'webm'; mimeType: string; contentLength: number }>;
   title?: string;
   author?: string;
   lengthSeconds?: number;
@@ -167,7 +200,7 @@ async function tryResolveAudioStream(videoId: string): Promise<{
       const data = (await response.json()) as {
         playabilityStatus?: { status?: string; reason?: string };
         videoDetails?: { title?: string; author?: string; lengthSeconds?: string };
-        streamingData?: { adaptiveFormats?: InnertubeFormat[]; formats?: InnertubeFormat[] };
+        streamingData?: { adaptiveFormats?: InnertubeFormat[] };
       };
 
       const status = data.playabilityStatus?.status;
@@ -178,8 +211,7 @@ async function tryResolveAudioStream(videoId: string): Promise<{
         continue;
       }
 
-      const adaptiveFormats = data.streamingData?.adaptiveFormats ?? [];
-      const audioFormats = adaptiveFormats
+      const audioFormats: AudioCandidate[] = (data.streamingData?.adaptiveFormats ?? [])
         .filter((f): f is InnertubeFormat & { url: string; mimeType: string } => {
           return (
             typeof f.url === 'string' &&
@@ -188,25 +220,43 @@ async function tryResolveAudioStream(videoId: string): Promise<{
             isAllowedMediaHost(f.url)
           );
         })
-        .map((f) => ({
-          url: f.url,
-          mimeType: f.mimeType.split(';')[0] ?? 'audio/mp4',
-          bitrate: typeof f.bitrate === 'number' ? f.bitrate : 0,
-          contentLength: f.contentLength ? Number.parseInt(f.contentLength, 10) : 0,
-        }))
+        .map((f) => {
+          const baseMime = f.mimeType.split(';')[0] ?? 'audio/mp4';
+          return {
+            url: f.url,
+            mimeType: baseMime,
+            ext: baseMime.includes('webm') ? ('webm' as const) : ('m4a' as const),
+            bitrate: typeof f.bitrate === 'number' ? f.bitrate : 0,
+            contentLength: f.contentLength ? Number.parseInt(f.contentLength, 10) : 0,
+          };
+        })
         .filter((c) => c.contentLength === 0 || c.contentLength <= MAX_AUDIO_BYTES);
 
-      // Prefer MP4/AAC for widest Web Audio decodeAudioData compatibility, then highest reasonable bitrate
-      audioFormats.sort((a, b) => {
-        const aMp4 = a.mimeType.includes('mp4') ? 1 : 0;
-        const bMp4 = b.mimeType.includes('mp4') ? 1 : 0;
-        if (aMp4 !== bMp4) return bMp4 - aMp4;
-        return b.bitrate - a.bitrate;
-      });
-
       if (audioFormats.length > 0) {
+        audioFormats.sort((a, b) => {
+          if (preferredFormat === 'webm') {
+            if (a.ext !== b.ext) return a.ext === 'webm' ? -1 : 1;
+          } else if (preferredFormat === 'mp4') {
+            if (a.ext !== b.ext) return a.ext === 'm4a' ? -1 : 1;
+          } else {
+            // Default to WebM/Opus first when available for reliable Web Audio decodeAudioData
+            if (a.ext !== b.ext) return a.ext === 'webm' ? -1 : 1;
+          }
+          return b.bitrate - a.bitrate;
+        });
+
+        const seen = new Set<string>();
+        const availableFormats = audioFormats
+          .filter((f) => {
+            if (seen.has(f.ext)) return false;
+            seen.add(f.ext);
+            return true;
+          })
+          .map((f) => ({ ext: f.ext, mimeType: f.mimeType, contentLength: f.contentLength }));
+
         return {
           candidate: audioFormats[0],
+          availableFormats,
           title: data.videoDetails?.title,
           author: data.videoDetails?.author,
           lengthSeconds: data.videoDetails?.lengthSeconds
@@ -215,7 +265,7 @@ async function tryResolveAudioStream(videoId: string): Promise<{
         };
       }
 
-      lastReason = 'Không tìm thấy luồng âm thanh trực tiếp không mã hóa (ciphered/restricted).';
+      lastReason = 'Không tìm thấy luồng âm thanh trực tiếp không mã hóa.';
     } catch {
       lastReason = 'Hết thời gian kết nối hoặc môi trường server bị giới hạn truy cập YouTube.';
     }
@@ -224,26 +274,390 @@ async function tryResolveAudioStream(videoId: string): Promise<{
   return { reason: lastReason };
 }
 
+function getSpotifyCredentials(): { clientId: string; clientSecret: string } | null {
+  const clientId = process.env['SPOTIFY_CLIENT_ID']?.trim() || '';
+  const clientSecret = process.env['SPOTIFY_CLIENT_SECRET']?.trim() || '';
+  if (!clientId || !clientSecret) return null;
+  return { clientId, clientSecret };
+}
+
+async function ensureFreshSpotifyToken(
+  sessionId: string,
+  session: SpotifySessionEntry,
+): Promise<string | null> {
+  if (session.tokenExpiresAt > Date.now() + 60_000) {
+    return session.accessToken;
+  }
+
+  const creds = getSpotifyCredentials();
+  if (!creds || !session.refreshToken) {
+    return null;
+  }
+
+  try {
+    const basicAuth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString('base64');
+    const resp = await fetchWithTimeout(
+      SPOTIFY_TOKEN_URL,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: session.refreshToken,
+        }),
+      },
+      FETCH_TIMEOUT_MS,
+    );
+
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!data.access_token) return null;
+
+    saveSpotifySession(sessionId, {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token ?? session.refreshToken,
+      tokenExpiresAt: Date.now() + (data.expires_in ?? 3600) * 1000,
+      user: session.user,
+    });
+    return data.access_token;
+  } catch {
+    return null;
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
-  const port = Number(process.env.PORT) || 3000;
-  const isProd = process.env.NODE_ENV === 'production';
+  const port = Number(process.env['PORT'] || 3000);
+  const isProd = process.env['NODE_ENV'] === 'production';
 
+  // CRITICAL: Nginx terminates TLS upstream and forwards X-Forwarded-Proto: https.
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
+  app.use(cookieParser());
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
+  // --- Spotify OAuth 2.0 Routes ---
+  app.get('/api/auth/url', (_req, res) => {
+    const creds = getSpotifyCredentials();
+    if (!creds) {
+      res.status(503).json({
+        error:
+          'Chưa cấu hình SPOTIFY_CLIENT_ID và SPOTIFY_CLIENT_SECRET trong Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_BASE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: creds.clientId,
+      response_type: 'code',
+      redirect_uri: getRedirectUri('/auth/callback'),
+      scope: SPOTIFY_SCOPES,
+      state,
+      show_dialog: 'true',
+    });
+
+    res.json({ url: `${SPOTIFY_AUTHORIZE_URL}?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, error || 'Phiên xác thực OAuth không hợp lệ.'));
+      return;
+    }
+
+    const creds = getSpotifyCredentials();
+    if (!creds) {
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Thiếu cấu hình SPOTIFY_CLIENT_ID / SECRET.'));
+      return;
+    }
+
+    try {
+      const basicAuth = Buffer.from(`${creds.clientId}:${creds.clientSecret}`).toString('base64');
+      const tokenResp = await fetchWithTimeout(
+        SPOTIFY_TOKEN_URL,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicAuth}`,
+            Accept: 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            redirect_uri: getRedirectUri('/auth/callback'),
+          }),
+        },
+        FETCH_TIMEOUT_MS,
+      );
+
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+        error?: string;
+        error_description?: string;
+      };
+
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+      }
+
+      let userProfile: SpotifySessionEntry['user'] | undefined;
+      try {
+        const meResp = await fetchWithTimeout(
+          'https://api.spotify.com/v1/me',
+          {
+            headers: {
+              Authorization: `Bearer ${tokenData.access_token}`,
+              Accept: 'application/json',
+            },
+          },
+          5000,
+        );
+        if (meResp.ok) {
+          const me = (await meResp.json()) as {
+            id: string;
+            display_name?: string;
+            email?: string;
+            product?: string;
+            images?: Array<{ url?: string }>;
+          };
+          userProfile = {
+            id: me.id,
+            displayName: me.display_name || me.id,
+            email: me.email,
+            product: me.product,
+            imageUrl: me.images?.[0]?.url,
+          };
+        }
+      } catch {
+        // Profile fetch is best-effort
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSpotifySession(sessionId, {
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token,
+        tokenExpiresAt: Date.now() + (tokenData.expires_in ?? 3600) * 1000,
+        user: userProfile,
+      });
+
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch {
+      // Never return 502/503/504 from /auth/callback
+      res
+        .status(500)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Không thể đổi mã xác thực với Spotify.'));
+    }
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    const configured = Boolean(getSpotifyCredentials());
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSpotifySession(sid);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      configured,
+      connected: Boolean(session),
+      user: session?.user ?? null,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteSpotifySession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    res.json({ ok: true });
+  });
+
+  // Short-lived playback token strictly for Spotify Web Playback SDK (authenticated session only)
+  app.get('/api/spotify/token', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    if (!sid) {
+      res.status(401).json({ error: 'Chưa đăng nhập Spotify.' });
+      return;
+    }
+    const session = getSpotifySession(sid);
+    if (!session) {
+      res.status(401).json({ error: 'Phiên Spotify đã hết hạn.' });
+      return;
+    }
+    const token = await ensureFreshSpotifyToken(sid, session);
+    if (!token) {
+      res.status(401).json({ error: 'Không làm mới được phiên Spotify. Vui lòng đăng nhập lại.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ accessToken: token });
+  });
+
+  app.get('/api/spotify/search', async (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSpotifySession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'Chưa đăng nhập Spotify.' });
+      return;
+    }
+    const q = typeof req.query['q'] === 'string' ? req.query['q'].trim() : '';
+    if (!q) {
+      res.json({ tracks: [] });
+      return;
+    }
+    const token = await ensureFreshSpotifyToken(sid, session);
+    if (!token) {
+      res.status(401).json({ error: 'Phiên Spotify đã hết hạn.' });
+      return;
+    }
+    try {
+      const apiResp = await fetchWithTimeout(
+        `https://api.spotify.com/v1/search?type=track&limit=10&q=${encodeURIComponent(q)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            Accept: 'application/json',
+          },
+        },
+        FETCH_TIMEOUT_MS,
+      );
+      if (!apiResp.ok) {
+        res.status(apiResp.status === 429 ? 429 : 400).json({ error: 'Spotify từ chối tìm kiếm.' });
+        return;
+      }
+      const data = (await apiResp.json()) as {
+        tracks?: {
+          items?: Array<{
+            id: string;
+            uri: string;
+            name: string;
+            duration_ms: number;
+            artists: Array<{ name: string }>;
+            album: { name: string; images?: Array<{ url: string }> };
+            preview_url?: string | null;
+          }>;
+        };
+      };
+      const tracks = (data.tracks?.items ?? []).map((item) => ({
+        id: item.id,
+        uri: item.uri,
+        name: item.name,
+        artist: item.artists.map((a) => a.name).join(', '),
+        album: item.album.name,
+        durationMs: item.duration_ms,
+        imageUrl: item.album.images?.[1]?.url ?? item.album.images?.[0]?.url ?? null,
+        previewUrl: item.preview_url ?? null,
+      }));
+      res.json({ tracks });
+    } catch {
+      res.status(500).json({ error: 'Không thể tìm kiếm bài hát trên Spotify.' });
+    }
+  });
+
+  app.post('/api/spotify/play', async (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSpotifySession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'Chưa đăng nhập Spotify.' });
+      return;
+    }
+    const { deviceId, uri } = (req.body ?? {}) as { deviceId?: string; uri?: string };
+    if (
+      typeof deviceId !== 'string' ||
+      !deviceId.trim() ||
+      typeof uri !== 'string' ||
+      !/^spotify:track:[a-zA-Z0-9]+$/.test(uri)
+    ) {
+      res.status(400).json({ error: 'Tham số phát Spotify không hợp lệ.' });
+      return;
+    }
+    const token = await ensureFreshSpotifyToken(sid, session);
+    if (!token) {
+      res.status(401).json({ error: 'Phiên Spotify đã hết hạn.' });
+      return;
+    }
+    try {
+      const playResp = await fetchWithTimeout(
+        `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ uris: [uri] }),
+        },
+        FETCH_TIMEOUT_MS,
+      );
+      if (playResp.status === 204 || playResp.ok) {
+        res.json({ ok: true });
+        return;
+      }
+      if (playResp.status === 403) {
+        res.status(403).json({
+          error: 'Phát trực tiếp qua Web Playback SDK yêu cầu tài khoản Spotify Premium.',
+        });
+        return;
+      }
+      res.status(400).json({ error: `Spotify trả mã HTTP ${playResp.status} khi phát nhạc.` });
+    } catch {
+      res.status(500).json({ error: 'Không gửi được lệnh phát nhạc tới Spotify.' });
+    }
+  });
+
+  // --- YouTube Info & Audio Proxy Routes ---
   app.get('/api/youtube-info', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const rawUrl = typeof req.query['url'] === 'string' ? req.query['url'] : '';
     const videoId = extractYouTubeVideoId(rawUrl);
 
     if (!videoId) {
       res.status(400).json({
         ok: false,
-        error: 'Link YouTube không hợp lệ. Vui lòng dán URL dạng youtube.com/watch?v=... hoặc youtu.be/...',
+        error:
+          'Link YouTube không hợp lệ. Vui lòng dán URL dạng youtube.com/watch?v=... hoặc youtu.be/...',
       });
       return;
     }
@@ -277,7 +691,7 @@ async function startServer(): Promise<void> {
       // Metadata lookup is best-effort
     }
 
-    const resolution = await tryResolveAudioStream(videoId);
+    const resolution = await tryResolveAudioStream(videoId, 'auto');
 
     res.json({
       ok: true,
@@ -291,20 +705,28 @@ async function startServer(): Promise<void> {
       audioProxyUrl: resolution.candidate
         ? `/api/youtube-audio?v=${encodeURIComponent(videoId)}`
         : null,
+      downloadUrl: resolution.candidate
+        ? `/api/youtube-audio?v=${encodeURIComponent(videoId)}&download=1`
+        : null,
+      availableFormats: resolution.availableFormats ?? [],
       fallbackReason: resolution.candidate ? null : resolution.reason,
     });
   });
 
   app.get('/api/youtube-audio', async (req, res) => {
-    const rawId = typeof req.query.v === 'string' ? req.query.v : '';
+    const rawId = typeof req.query['v'] === 'string' ? req.query['v'] : '';
     const videoId = extractYouTubeVideoId(rawId);
+    const fmtParam = req.query['format'];
+    const preferredFormat: 'auto' | 'webm' | 'mp4' =
+      fmtParam === 'webm' ? 'webm' : fmtParam === 'mp4' ? 'mp4' : 'auto';
+    const isDownload = req.query['download'] === '1';
 
     if (!videoId) {
       res.status(400).json({ ok: false, error: 'Mã video YouTube không hợp lệ.' });
       return;
     }
 
-    const resolution = await tryResolveAudioStream(videoId);
+    const resolution = await tryResolveAudioStream(videoId, preferredFormat);
     if (!resolution.candidate) {
       res.status(422).json({
         ok: false,
@@ -312,19 +734,19 @@ async function startServer(): Promise<void> {
         embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1`,
         error:
           resolution.reason ??
-          'Không thể trích xuất luồng âm thanh trực tiếp từ YouTube. Hãy dùng file nội bộ để chạy DSP thời gian thực.',
+          'Không thể trích xuất luồng âm thanh trực tiếp từ YouTube. Hãy dùng chế độ thu âm thanh Tab hoặc chọn file nội bộ.',
       });
       return;
     }
 
-    const { url, mimeType } = resolution.candidate;
+    const { url, mimeType, ext, contentLength } = resolution.candidate;
     if (!isAllowedMediaHost(url)) {
       res.status(502).json({ ok: false, error: 'Nguồn stream không nằm trong danh sách cho phép.' });
       return;
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const timeout = setTimeout(() => controller.abort(), 25000);
 
     try {
       const upstream = await fetch(url, {
@@ -340,14 +762,13 @@ async function startServer(): Promise<void> {
         res.status(422).json({
           ok: false,
           fallbackToEmbed: true,
-          embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1`,
-          error: `Luồng âm thanh YouTube trả mã ${upstream.status}. Chuyển sang chế độ tham chiếu.`,
+          error: `Luồng âm thanh YouTube trả mã ${upstream.status}.`,
         });
         return;
       }
 
       const contentLengthHeader = upstream.headers.get('content-length');
-      const declaredLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
+      const declaredLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : contentLength;
       if (declaredLength > MAX_AUDIO_BYTES) {
         clearTimeout(timeout);
         res.status(413).json({
@@ -360,6 +781,12 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (declaredLength > 0) {
+        res.setHeader('Content-Length', String(declaredLength));
+      }
+      if (isDownload) {
+        res.setHeader('Content-Disposition', `attachment; filename="jacklab-${videoId}.${ext}"`);
+      }
 
       if (!upstream.body) {
         clearTimeout(timeout);
@@ -396,8 +823,7 @@ async function startServer(): Promise<void> {
         res.status(422).json({
           ok: false,
           fallbackToEmbed: true,
-          embedUrl: `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&modestbranding=1`,
-          error: 'Không thể tải luồng âm thanh YouTube từ server. Đã chuyển sang chế độ tham chiếu.',
+          error: 'Không thể tải luồng âm thanh YouTube từ server.',
         });
       } else {
         res.end();

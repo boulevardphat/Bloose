@@ -11,6 +11,7 @@ import { JackStage } from './components/JackStage';
 import { OscilloscopeTray } from './components/OscilloscopeTray';
 import { ReferenceSection } from './components/ReferenceSection';
 import { SourceToolbar } from './components/SourceToolbar';
+import { SpotifyPanel } from './components/SpotifyPanel';
 import { DEMO_TRACKS, generateDemoBuffer } from './lib/demoSignals';
 import { audioEngine } from './lib/jackAudioEngine';
 import { FAULT_PRESETS, deriveSimulationFromDepth } from './lib/presets';
@@ -70,6 +71,7 @@ export default function App() {
     channels: 2,
   });
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isLiveCaptureActive, setIsLiveCaptureActive] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(0.8);
   const [isLoadingSource, setIsLoadingSource] = useState(false);
@@ -236,6 +238,7 @@ export default function App() {
       thumbnailUrl?: string;
       audioAvailable?: boolean;
       audioProxyUrl?: string | null;
+      downloadUrl?: string | null;
       fallbackReason?: string | null;
     };
 
@@ -262,35 +265,46 @@ export default function App() {
       let title = info?.title ?? `YouTube (${videoId})`;
       let author = info?.author ?? 'YouTube';
       const embedUrl = info?.embedUrl ?? buildYouTubeEmbedUrl(videoId);
+      const downloadUrl =
+        info?.downloadUrl ??
+        (info?.audioAvailable ? `/api/youtube-audio?v=${encodeURIComponent(videoId)}&download=1` : null);
       const thumbnailUrl = info?.thumbnailUrl ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
-      // Attempt direct server-proxied audio stream for real-time DSP
+      // Attempt WebM/Opus first, then MP4/AAC for maximum browser decodeAudioData compatibility
       if (info?.audioAvailable && info.audioProxyUrl) {
-        try {
-          const audioRes = await fetch(info.audioProxyUrl);
-          const audioType = audioRes.headers.get('content-type') ?? '';
-          if (audioRes.ok && audioType.startsWith('audio/')) {
-            const bytes = await audioRes.arrayBuffer();
-            const ctx = audioEngine.ensureContext();
-            const decoded = await ctx.decodeAudioData(bytes.slice(0));
-            audioEngine.setBuffer(decoded, true);
-            demoLoadedRef.current = true;
-            setSource({
-              kind: 'youtube-stream',
-              videoId,
-              title,
-              subtitle: `${author} · DSP qua server`,
-              duration: decoded.duration,
-              sampleRate: decoded.sampleRate,
-              channels: decoded.numberOfChannels,
-              thumbnailUrl,
-            });
-            setCurrentTime(0);
-            setIsPlaying(true);
-            return;
+        const candidateUrls = [
+          `${info.audioProxyUrl}${info.audioProxyUrl.includes('?') ? '&' : '?'}format=webm`,
+          `${info.audioProxyUrl}${info.audioProxyUrl.includes('?') ? '&' : '?'}format=mp4`,
+        ];
+        for (const streamUrl of candidateUrls) {
+          try {
+            const audioRes = await fetch(streamUrl);
+            const audioType = audioRes.headers.get('content-type') ?? '';
+            if (audioRes.ok && audioType.startsWith('audio/')) {
+              const bytes = await audioRes.arrayBuffer();
+              const ctx = audioEngine.ensureContext();
+              const decoded = await ctx.decodeAudioData(bytes.slice(0));
+              audioEngine.setBuffer(decoded, true);
+              setIsLiveCaptureActive(false);
+              demoLoadedRef.current = true;
+              setSource({
+                kind: 'youtube-stream',
+                videoId,
+                title,
+                subtitle: `${author} · DSP trực tiếp`,
+                duration: decoded.duration,
+                sampleRate: decoded.sampleRate,
+                channels: decoded.numberOfChannels,
+                downloadUrl,
+                thumbnailUrl,
+              });
+              setCurrentTime(0);
+              setIsPlaying(true);
+              return;
+            }
+          } catch {
+            // Try next format before falling back to embed
           }
-        } catch {
-          // Fall through cleanly to embedded reference mode
         }
       }
 
@@ -313,6 +327,7 @@ export default function App() {
       // Graceful fallback: pause local DSP audio & show YouTube reference player
       audioEngine.pause();
       setIsPlaying(false);
+      setIsLiveCaptureActive(false);
       setSource({
         kind: 'youtube-embed',
         videoId,
@@ -322,13 +337,74 @@ export default function App() {
         sampleRate: 0,
         channels: 2,
         embedUrl,
+        downloadUrl,
         thumbnailUrl,
         fallbackReason:
           info?.fallbackReason ??
-          'Máy chủ chưa trả luồng audio trực tiếp cho video này. Bạn có thể nghe tham chiếu ở khung bên dưới hoặc chọn file âm thanh nội bộ để chạy full DSP 2×2.',
+          'Không giải mã trực tiếp được luồng audio này. Bạn có thể bấm "Thu âm thanh Tab để áp DSP", bấm "Tải audio" về rồi chọn file, hoặc nghe tham chiếu ở đây.',
       });
     } finally {
       setIsLoadingSource(false);
+    }
+  }, []);
+
+  const handleStopLiveCapture = useCallback(() => {
+    audioEngine.disconnectLiveStream();
+    setIsLiveCaptureActive(false);
+    setIsPlaying(false);
+    if (source.kind === 'live-tab') {
+      ensureDemoLoaded('vocal_backing', false);
+    }
+  }, [ensureDemoLoaded, source.kind]);
+
+  const handleStartLiveCapture = useCallback(async () => {
+    setSourceError(null);
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setSourceError(
+        'Trình duyệt này chưa hỗ trợ thu âm thanh Tab. Hãy dùng Chrome hoặc Edge trên máy tính.',
+      );
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+      });
+      const audioTracks = displayStream.getAudioTracks();
+      if (audioTracks.length === 0) {
+        for (const t of displayStream.getTracks()) t.stop();
+        setSourceError(
+          'Bạn chưa tick chọn "Chia sẻ âm thanh tab / Share tab audio". Hãy thử lại và bật tùy chọn âm thanh.',
+        );
+        return;
+      }
+      // Immediately stop video track; we only need live stereo audio for DSP
+      for (const vt of displayStream.getVideoTracks()) {
+        vt.stop();
+      }
+      const audioOnlyStream = new MediaStream(audioTracks);
+      audioTracks[0].addEventListener('ended', () => {
+        audioEngine.disconnectLiveStream();
+        setIsLiveCaptureActive(false);
+        setIsPlaying(false);
+      });
+      audioEngine.connectLiveStream(audioOnlyStream);
+      setIsLiveCaptureActive(true);
+      setIsPlaying(true);
+      setSource({
+        kind: 'live-tab',
+        title: audioTracks[0].label || 'Âm thanh Tab trình duyệt (Live)',
+        subtitle: 'Live Tab Audio · DSP 2×2',
+        duration: 0,
+        sampleRate: 48000,
+        channels: 2,
+      });
+    } catch {
+      setSourceError('Đã hủy hoặc không được phép thu âm thanh từ tab.');
     }
   }, []);
 
@@ -560,6 +636,7 @@ export default function App() {
         <SourceToolbar
           source={source}
           isPlaying={isPlaying}
+          isLiveCaptureActive={isLiveCaptureActive}
           currentTime={currentTime}
           duration={source.duration}
           volume={volume}
@@ -568,6 +645,8 @@ export default function App() {
           onSelectDemo={handleSelectDemo}
           onUploadFile={handleUploadFile}
           onLoadYouTube={handleLoadYouTube}
+          onStartLiveCapture={handleStartLiveCapture}
+          onStopLiveCapture={handleStopLiveCapture}
           onDismissEmbed={handleDismissEmbed}
           onTogglePlay={handleTogglePlay}
           onSeek={(sec) => {
@@ -575,6 +654,13 @@ export default function App() {
             setCurrentTime(sec);
           }}
           onChangeVolume={setVolume}
+        />
+
+        {/* Spotify Developer OAuth + Live Tab DSP Panel */}
+        <SpotifyPanel
+          isLiveCaptureActive={isLiveCaptureActive}
+          onStartLiveCapture={handleStartLiveCapture}
+          onStopLiveCapture={handleStopLiveCapture}
         />
 
         {/* Asymmetric Split Console */}

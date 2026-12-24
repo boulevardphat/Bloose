@@ -40,3 +40,11 @@
   - `server.ts`: Cập nhật Innertube client từ `ANDROID 19.09.37` (HTTP 400) sang `ANDROID_VR 1.60.19` (HTTP 200, trả trực tiếp luồng `audio/mp4` / `audio/webm` không mã hóa) và đồng bộ `User-Agent` khi proxy stream.
   - `api/youtube-info.ts`, `api/youtube-audio.ts`, `vercel.json`: Tạo Vercel Serverless Functions độc lập (giới hạn 4 MB an toàn dưới mức trần 4.5 MB của Vercel) và cấu hình rewrite để `/api/*` hoạt động khi deploy trên Vercel.
   - `src/lib/youtube.ts` & `src/App.tsx`: Phân tích ID YouTube ngay phía client, kiểm tra `content-type` trước khi đọc JSON để tránh lỗi 404 HTML, và tự động fallback sang trình phát YouTube tham chiếu kèm oEmbed nếu môi trường server không trả luồng audio.
+
+## Lần 7 — Tích hợp Spotify Developer OAuth, Thu âm thanh Tab cho DSP & Nâng cấp YouTube
+- Thời điểm: Follow-up turn (Theo yêu cầu người dùng)
+- Thay đổi:
+  - `.env.example`, `package.json`, `server/oauthHelpers.ts`, `src/lib/oauthOrigin.ts`: Cài `cookie-parser`, thêm biến `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET`, helper OAuth 2.0 chuẩn iframe (`HttpOnly; Secure; SameSite=None`, `trust proxy: 1`, CSRF state nonce SHA-256 gắn cookie, kiểm tra `Origin` chặt trên mutation).
+  - `server.ts`: Thêm route Spotify (`/api/auth/url`, `/auth/callback`, `/auth/callback/`, `/api/auth/status`, `/api/auth/logout`, `/api/spotify/token`, `/api/spotify/search`, `/api/spotify/play`); nâng cấp `/api/youtube-audio` ưu tiên WebM/Opus, hỗ trợ `?format=webm|mp4`, `?download=1` (`Content-Disposition: attachment`) và `Content-Length`.
+  - `api/youtube-info.ts` & `api/youtube-audio.ts`: Đồng bộ `?format=webm|mp4`, `downloadUrl` và `?download=1` cho Vercel.
+  - `src/lib/jackAudioEngine.ts`, `src/types/audio.ts`, `src/components/SpotifyPanel.tsx`, `src/components/SourceToolbar.tsx`, `src/App.tsx`: Hỗ trợ `connectLiveStream` qua `getDisplayMedia` để đưa âm thanh trực tiếp từ tab Spotify/YouTube vào ma trận DSP 2×2, giao diện đăng nhập/tìm/phát Spotify Web Playback SDK, nút tải audio YouTube trực tiếp và tự thử lại định dạng WebM → MP4 khi giải mã.

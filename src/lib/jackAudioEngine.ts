@@ -4,6 +4,8 @@ export class JackAudioEngine {
   private ctx: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
   private sourceNode: AudioBufferSourceNode | null = null;
+  private liveStream: MediaStream | null = null;
+  private liveStreamNode: MediaStreamAudioSourceNode | null = null;
 
   private masterGain: GainNode | null = null;
   private dryGain: GainNode | null = null;
@@ -189,6 +191,7 @@ export class JackAudioEngine {
   }
 
   public setBuffer(buffer: AudioBuffer, autoPlay = false): void {
+    this.disconnectLiveStream();
     const wasPlaying = this.isPlaying;
     this.stopSourceOnly();
     this.buffer = buffer;
@@ -198,6 +201,45 @@ export class JackAudioEngine {
     }
   }
 
+  public connectLiveStream(stream: MediaStream): void {
+    const ctx = this.ensureContext();
+    this.stopSourceOnly();
+    this.disconnectLiveStream();
+
+    this.liveStream = stream;
+    const node = ctx.createMediaStreamSource(stream);
+    if (this.inSplitNode) {
+      node.connect(this.inSplitNode);
+    }
+    this.liveStreamNode = node;
+    this.isPlaying = true;
+    if (this.currentParams) {
+      this.updateDspParams(this.currentParams);
+    }
+    this.scheduleDropoutLoop();
+  }
+
+  public disconnectLiveStream(): void {
+    if (this.liveStreamNode) {
+      try {
+        this.liveStreamNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.liveStreamNode = null;
+    }
+    if (this.liveStream) {
+      for (const track of this.liveStream.getTracks()) {
+        track.stop();
+      }
+      this.liveStream = null;
+    }
+  }
+
+  public isLiveStreamActive(): boolean {
+    return this.liveStream !== null;
+  }
+
   public getBuffer(): AudioBuffer | null {
     return this.buffer;
   }
@@ -205,6 +247,7 @@ export class JackAudioEngine {
   public play(offset?: number): void {
     if (!this.buffer) return;
     const ctx = this.ensureContext();
+    this.disconnectLiveStream();
     this.stopSourceOnly();
 
     const safeOffset =
@@ -231,6 +274,12 @@ export class JackAudioEngine {
   }
 
   public pause(): void {
+    if (this.liveStream) {
+      this.disconnectLiveStream();
+      this.isPlaying = false;
+      this.clearDropoutTimer();
+      return;
+    }
     if (!this.isPlaying || !this.ctx) return;
     const dur = this.buffer?.duration ?? 1;
     this.startOffset = (this.startOffset + (this.ctx.currentTime - this.startedAt)) % dur;

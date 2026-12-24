@@ -65,7 +65,7 @@ export interface SavedCustomPreset {
   params: DspMatrixParams;
 }
 
-export type AudioSourceKind = 'demo' | 'file' | 'youtube-stream' | 'youtube-embed';
+export type AudioSourceKind = 'demo' | 'file' | 'youtube-stream' | 'youtube-embed' | 'live-tab';
 
 export type DemoTrackId = 'vocal_backing' | 'channel_phase' | 'pink_stereo';
 
@@ -79,6 +79,7 @@ export interface AudioSourceInfo {
   demoId?: DemoTrackId;
   videoId?: string;
   embedUrl?: string;
+  downloadUrl?: string | null;
   thumbnailUrl?: string;
   fallbackReason?: string | null;
 }
