@@ -15,3 +15,8 @@
   - `src/types/audio.ts` & `src/lib/presets.ts`: Định nghĩa 7 preset lỗi từ 2 file PDF (`seated`, `tip_open`, `ring_open`, `ground_open`, `trrs_mismatch`, `mono_bridge`, `intermittent`), hàm ánh xạ vật lý độ cắm lỏng `0..1` và bảng so sánh phương pháp.
   - `src/lib/demoSignals.ts`, `src/lib/wavExport.ts`, `src/lib/jackAudioEngine.ts`: Bộ tạo 3 tín hiệu stereo test mẫu, engine Web Audio API thời gian thực (ma trận 2×2, Biquad EQ trở kháng, trễ pha, tiếng lách tách/ngắt quãng, crossfade A/B mượt 15ms) và xuất WAV 16-bit offline.
   - `src/components/*` & `src/App.tsx`: Header 3 vùng chuẩn, thanh nạp nguồn (File/YouTube/Demo), sân khấu kéo rút jack 3.5 mm TRS/TRRS trực tiếp, sơ đồ mạch tương đương SVG động, dao động ký kép HiDPI + Mid/Side + tương quan pha, bảng chỉnh ma trận 2×2 (lưu preset `localStorage`) và 2 bảng đối chiếu kỹ thuật.
+
+## Lần 3 — Sửa xung đột peer dependency esbuild khi deploy Vercel
+- Thời điểm: Follow-up turn (Sau log lỗi `npm install` ERESOLVE trên Vercel)
+- Thay đổi:
+  - `package.json`: Nâng devDependency `esbuild` từ `^0.25.0` -> `^0.28.0` để khớp yêu cầu `peerOptional esbuild@"^0.27.0 || ^0.28.0"` của `vite@8.4.5` (và khớp phiên bản `esbuild@0.28.2` mà `tsx` đang sử dụng).
