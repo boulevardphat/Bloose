@@ -20,3 +20,16 @@
 - Thời điểm: Follow-up turn (Sau log lỗi `npm install` ERESOLVE trên Vercel)
 - Thay đổi:
   - `package.json`: Nâng devDependency `esbuild` từ `^0.25.0` -> `^0.28.0` để khớp yêu cầu `peerOptional esbuild@"^0.27.0 || ^0.28.0"` của `vite@8.4.5` (và khớp phiên bản `esbuild@0.28.2` mà `tsx` đang sử dụng).
+
+## Lần 4 — Cho phép xuất file WAV đủ độ dài file gốc
+- Thời điểm: Follow-up turn (Theo yêu cầu người dùng)
+- Thay đổi:
+  - `src/lib/wavExport.ts`: Bỏ giới hạn mặc định `maxDurationSec = 30` trong `renderProcessedWav`; mặc định render đủ `sourceBuffer.length`.
+  - `src/App.tsx`: Gọi `renderProcessedWav(buffer, params)` không truyền giới hạn 30 giây, hiển thị thời lượng thực tế (`mm:ss`) trong thông báo và hoãn `URL.revokeObjectURL` 10 giây để tải ổn định với file WAV dung lượng lớn.
+
+## Lần 5 — Khóa nấc tương tác (Detent Snap) trên jack 3.5 mm liên kết Fault Presets
+- Thời điểm: Follow-up turn (Theo yêu cầu người dùng)
+- Thay đổi:
+  - `src/lib/presets.ts`: Thêm `JACK_DETENTS` (7 nấc: `0%` Kín, `16%` Sai TRRS, `32%` Chập L+R, `48%` Mất GND, `66%` Mất Tip, `83%` Mất Ring, `100%` Chập chờn) và `findNearestDetent`; đồng bộ `depth` của `FAULT_PRESETS` với từng nấc.
+  - `src/components/JackStage.tsx`: Nâng cấp thước đo trên SVG thành các vạch nấc N1–N7 có thể bấm trực tiếp, thêm hàng 7 nút nấc lỗi ngay dưới jack, bật mặc định chế độ **Khóa nấc · Bật** (có nút chuyển sang **Kéo tự do**), kéo đầu cắm hoặc bấm phím mũi tên sẽ nhảy khớp và kích hoạt đúng preset bên khung Fault Presets.
+  - `src/App.tsx`: Thêm state `snapMode` (mặc định `true`) và `handleSelectDetent` đồng bộ hai chiều giữa jack 3.5 mm và khung Fault Presets.

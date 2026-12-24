@@ -48,10 +48,13 @@ function encodeAudioBufferToWav(buffer: AudioBuffer): Blob {
 export async function renderProcessedWav(
   sourceBuffer: AudioBuffer,
   params: DspMatrixParams,
-  maxDurationSec = 30,
+  maxDurationSec?: number,
 ): Promise<Blob> {
   const sr = sourceBuffer.sampleRate;
-  const renderLength = Math.min(sourceBuffer.length, Math.floor(sr * maxDurationSec));
+  const renderLength =
+    typeof maxDurationSec === 'number' && maxDurationSec > 0
+      ? Math.min(sourceBuffer.length, Math.floor(sr * maxDurationSec))
+      : sourceBuffer.length;
   const offline = new OfflineAudioContext(2, renderLength, sr);
 
   const src = offline.createBufferSource();

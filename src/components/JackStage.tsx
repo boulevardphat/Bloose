@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
+import { JACK_DETENTS, findNearestDetent } from '../lib/presets';
 import type {
   BypassMode,
   ConnectorType,
   ContactStatus,
+  FaultPresetId,
   PoleContacts,
   WiringStandard,
 } from '../types/audio';
@@ -13,12 +15,16 @@ interface JackStageProps {
   depth: number; // 0 = seated, 1 = pulled out
   contacts: PoleContacts;
   bypassMode: BypassMode;
+  activePresetId: FaultPresetId;
+  snapMode: boolean;
   stageLabelVi: string;
   stageLabelEn: string;
   onChangeConnector: (c: ConnectorType) => void;
   onChangeWiring: (w: WiringStandard) => void;
   onChangeDepth: (d: number) => void;
   onChangeBypass: (m: BypassMode) => void;
+  onToggleSnapMode: () => void;
+  onSelectDetent: (presetId: Exclude<FaultPresetId, 'custom'>) => void;
 }
 
 const CONTACT_META: Record<ContactStatus, { glyph: string; label: string; colorClass: string; stroke: string }> = {
@@ -54,20 +60,34 @@ export const JackStage: React.FC<JackStageProps> = ({
   depth,
   contacts,
   bypassMode,
+  activePresetId,
+  snapMode,
   stageLabelVi,
   stageLabelEn,
   onChangeConnector,
   onChangeWiring,
   onChangeDepth,
   onChangeBypass,
+  onToggleSnapMode,
+  onSelectDetent,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ clientX: number; startDepth: number } | null>(null);
 
-  // Plug horizontal translation: depth=0 -> seated inside socket; depth=1 -> pulled 235px right
+  // Plug horizontal translation: depth=0 -> seated inside socket; depth=1 -> pulled 228px right
   const maxTravelPx = 228;
   const offsetX = depth * maxTravelPx;
+
+  const stepDetent = (delta: 1 | -1) => {
+    const currentIdx = JACK_DETENTS.findIndex((d) => d.presetId === activePresetId);
+    const baseIdx =
+      currentIdx >= 0
+        ? currentIdx
+        : JACK_DETENTS.findIndex((d) => d.presetId === findNearestDetent(depth).presetId);
+    const nextIdx = Math.max(0, Math.min(JACK_DETENTS.length - 1, baseIdx + delta));
+    onSelectDetent(JACK_DETENTS[nextIdx].presetId);
+  };
 
   const handlePointerDown = (e: React.PointerEvent<SVGGElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -81,9 +101,15 @@ export const JackStage: React.FC<JackStageProps> = ({
     const viewBoxWidth = 760;
     const scale = viewBoxWidth / Math.max(1, rect.width);
     const deltaSvgX = (e.clientX - dragStartRef.current.clientX) * scale;
-    // Pulling plug to the right increases depth (looser)
-    const nextDepth = Math.max(0, Math.min(1, dragStartRef.current.startDepth + deltaSvgX / maxTravelPx));
-    onChangeDepth(Number(nextDepth.toFixed(3)));
+    const rawDepth = Math.max(0, Math.min(1, dragStartRef.current.startDepth + deltaSvgX / maxTravelPx));
+    if (snapMode) {
+      const detent = findNearestDetent(rawDepth);
+      if (detent.presetId !== activePresetId) {
+        onSelectDetent(detent.presetId);
+      }
+    } else {
+      onChangeDepth(Number(rawDepth.toFixed(3)));
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<SVGGElement>) => {
@@ -240,21 +266,37 @@ export const JackStage: React.FC<JackStageProps> = ({
             </clipPath>
           </defs>
 
-          {/* Scale ruler ticks */}
-          {[0, 25, 50, 75, 100].map((pct) => {
-            const tx = 148 + (pct / 100) * maxTravelPx;
+          {/* Discrete Fault Detent Ticks (Clickable directly on SVG) */}
+          {JACK_DETENTS.map((detent, idx) => {
+            const tx = 148 + detent.depth * maxTravelPx;
+            const isActive = activePresetId === detent.presetId;
             return (
-              <g key={pct}>
-                <line x1={tx} y1="16" x2={tx} y2="26" stroke="#37404E" strokeWidth="1" />
+              <g
+                key={detent.presetId}
+                onClick={() => onSelectDetent(detent.presetId)}
+                style={{ cursor: 'pointer' }}
+              >
+                <line
+                  x1={tx}
+                  y1="14"
+                  x2={tx}
+                  y2="28"
+                  stroke={isActive ? '#E5A93B' : '#37404E'}
+                  strokeWidth={isActive ? '2.5' : '1'}
+                />
+                {isActive && (
+                  <rect x={tx - 3} y="24" width="6" height="6" fill="#E5A93B" />
+                )}
                 <text
                   x={tx}
-                  y="12"
-                  fill="#6B7686"
-                  fontSize="10"
+                  y="10"
+                  fill={isActive ? '#E5A93B' : '#7C8798'}
+                  fontSize="9.5"
+                  fontWeight={isActive ? '600' : '400'}
                   fontFamily="IBM Plex Mono, monospace"
                   textAnchor="middle"
                 >
-                  {pct}%
+                  N{idx + 1}
                 </text>
               </g>
             );
@@ -351,7 +393,7 @@ export const JackStage: React.FC<JackStageProps> = ({
             onPointerCancel={handlePointerUp}
             style={{
               cursor: dragging ? 'grabbing' : 'grab',
-              transition: dragging ? 'none' : 'transform 140ms cubic-bezier(0.16, 1, 0.3, 1)',
+              transition: dragging && !snapMode ? 'none' : 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
             }}
             role="slider"
             aria-label="Đầu jack 3.5 mm"
@@ -362,10 +404,12 @@ export const JackStage: React.FC<JackStageProps> = ({
             onKeyDown={(e) => {
               if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
                 e.preventDefault();
-                onChangeDepth(Math.min(1, Number((depth + 0.05).toFixed(2))));
+                if (snapMode) stepDetent(1);
+                else onChangeDepth(Math.min(1, Number((depth + 0.05).toFixed(2))));
               } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
                 e.preventDefault();
-                onChangeDepth(Math.max(0, Number((depth - 0.05).toFixed(2))));
+                if (snapMode) stepDetent(-1);
+                else onChangeDepth(Math.max(0, Number((depth - 0.05).toFixed(2))));
               }
             }}
           >
@@ -435,9 +479,34 @@ export const JackStage: React.FC<JackStageProps> = ({
           <rect x="398" y="146" width="14" height="32" fill="#2D3542" stroke="#4B5563" strokeWidth="1" />
         </svg>
 
-        {/* Fine depth scrubber */}
+        {/* Interactive 7-notch fault rail */}
+        <div
+          className="mt-2 grid grid-cols-4 sm:grid-cols-7 gap-1"
+          role="group"
+          aria-label="Chọn nhanh theo từng nấc lỗi jack"
+        >
+          {JACK_DETENTS.map((detent, idx) => {
+            const active = activePresetId === detent.presetId;
+            return (
+              <button
+                key={detent.presetId}
+                type="button"
+                onClick={() => onSelectDetent(detent.presetId)}
+                className={`px-2 py-1.5 text-[11px] font-mono border transition-colors whitespace-nowrap truncate cursor-pointer ${
+                  active
+                    ? 'bg-[#E5A93B] border-[#E5A93B] text-[#0A0C0F] font-semibold'
+                    : 'bg-[#0D1014] border-[#262C36] text-[#9BA5B4] hover:border-[#E5A93B] hover:text-[#ECEFF4]'
+                }`}
+              >
+                {idx + 1}. {detent.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Fine depth scrubber + Snap Detent toggle */}
         <div className="mt-3 pt-3 border-t border-[#202630] flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3 min-w-[190px]">
+          <div className="flex items-center justify-between sm:justify-start gap-3 min-w-[175px]">
             <label htmlFor="jack-depth-slider" className="text-xs font-mono text-[#9BA5B4] whitespace-nowrap">
               Độ cắm lỏng · Depth
             </label>
@@ -452,13 +521,33 @@ export const JackStage: React.FC<JackStageProps> = ({
             max={1}
             step={0.01}
             value={depth}
-            onChange={(e) => onChangeDepth(Number(e.target.value))}
+            onChange={(e) => {
+              const raw = Number(e.target.value);
+              if (snapMode) {
+                const detent = findNearestDetent(raw);
+                onSelectDetent(detent.presetId);
+              } else {
+                onChangeDepth(raw);
+              }
+            }}
             className="lab-slider flex-1"
             aria-label="Thanh trượt độ cắm lỏng jack 3.5 mm"
           />
           <button
             type="button"
-            onClick={() => onChangeDepth(0)}
+            onClick={onToggleSnapMode}
+            aria-pressed={snapMode}
+            className={`px-3 py-1.5 text-xs font-mono border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              snapMode
+                ? 'bg-[#1D180F] border-[#E5A93B] text-[#E5A93B]'
+                : 'bg-[#0D1014] border-[#37404E] text-[#9BA5B4] hover:text-[#ECEFF4]'
+            }`}
+          >
+            {snapMode ? 'Khóa nấc · Bật' : 'Kéo tự do'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectDetent('seated')}
             className="px-3 py-1.5 text-xs font-mono border border-[#37404E] text-[#ECEFF4] hover:border-[#E5A93B] hover:text-[#E5A93B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Cắm kín · Seat

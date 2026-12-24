@@ -44,7 +44,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Chỉ còn R',
     connector: 'TRS',
     wiring: 'CTIA',
-    depth: 0.42,
+    depth: 0.66,
     contacts: { tip: 'open', ring1: 'contact', ring2: 'open', sleeve: 'contact' },
     circuitMode: 'tip_open',
     params: {
@@ -70,7 +70,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Chỉ còn L',
     connector: 'TRS',
     wiring: 'CTIA',
-    depth: 0.62,
+    depth: 0.83,
     contacts: { tip: 'contact', ring1: 'open', ring2: 'open', sleeve: 'contact' },
     circuitMode: 'ring_open',
     params: {
@@ -96,7 +96,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Nổi rõ, méo pha',
     connector: 'TRS',
     wiring: 'CTIA',
-    depth: 0.28,
+    depth: 0.48,
     contacts: { tip: 'contact', ring1: 'contact', ring2: 'open', sleeve: 'open' },
     circuitMode: 'gnd_open',
     params: {
@@ -122,7 +122,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Rõ bè, rỗng âm',
     connector: 'TRRS',
     wiring: 'OMTP',
-    depth: 0.08,
+    depth: 0.16,
     contacts: { tip: 'contact', ring1: 'contact', ring2: 'short', sleeve: 'partial' },
     circuitMode: 'mismatch',
     params: {
@@ -148,7 +148,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Mất độ rộng stereo',
     connector: 'TRS',
     wiring: 'CTIA',
-    depth: 0.16,
+    depth: 0.32,
     contacts: { tip: 'short', ring1: 'short', ring2: 'open', sleeve: 'contact' },
     circuitMode: 'mono_short',
     params: {
@@ -174,7 +174,7 @@ export const FAULT_PRESETS: FaultPreset[] = [
     sideImpact: 'Rò kênh, nhiễu',
     connector: 'TRRS',
     wiring: 'CTIA',
-    depth: 0.5,
+    depth: 1,
     contacts: { tip: 'partial', ring1: 'partial', ring2: 'partial', sleeve: 'partial' },
     circuitMode: 'intermittent',
     params: {
@@ -191,6 +191,35 @@ export const FAULT_PRESETS: FaultPreset[] = [
     },
   },
 ];
+
+export interface JackDetent {
+  presetId: Exclude<FaultPresetId, 'custom'>;
+  depth: number;
+  shortLabel: string;
+}
+
+export const JACK_DETENTS: JackDetent[] = [
+  { presetId: 'seated', depth: 0, shortLabel: 'Kín' },
+  { presetId: 'trrs_mismatch', depth: 0.16, shortLabel: 'Sai TRRS' },
+  { presetId: 'mono_bridge', depth: 0.32, shortLabel: 'Chập L+R' },
+  { presetId: 'ground_open', depth: 0.48, shortLabel: 'Mất GND' },
+  { presetId: 'tip_open', depth: 0.66, shortLabel: 'Mất Tip' },
+  { presetId: 'ring_open', depth: 0.83, shortLabel: 'Mất Ring' },
+  { presetId: 'intermittent', depth: 1, shortLabel: 'Chập chờn' },
+];
+
+export function findNearestDetent(depth: number): JackDetent {
+  let best = JACK_DETENTS[0];
+  let minDiff = Math.abs(depth - best.depth);
+  for (const detent of JACK_DETENTS) {
+    const diff = Math.abs(depth - detent.depth);
+    if (diff < minDiff) {
+      minDiff = diff;
+      best = detent;
+    }
+  }
+  return best;
+}
 
 export function deriveSimulationFromDepth(
   depth: number,

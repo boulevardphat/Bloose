@@ -54,6 +54,7 @@ export default function App() {
   const [stageLabelVi, setStageLabelVi] = useState<string>('Cắm kín · Tiếp xúc chuẩn');
   const [stageLabelEn, setStageLabelEn] = useState<string>('Fully Seated · Nominal');
   const [activePresetId, setActivePresetId] = useState<FaultPresetId>(initialPreset.id);
+  const [snapMode, setSnapMode] = useState<boolean>(true);
   const [params, setParams] = useState<DspMatrixParams>(initialPreset.params);
   const [bypassMode, setBypassMode] = useState<BypassMode>('B');
   const [savedPresets, setSavedPresets] = useState<SavedCustomPreset[]>(() => loadSavedPresets());
@@ -353,6 +354,16 @@ export default function App() {
     setBypassMode('B');
   }, []);
 
+  const handleSelectDetent = useCallback(
+    (presetId: Exclude<FaultPresetId, 'custom'>) => {
+      const target = FAULT_PRESETS.find((p) => p.id === presetId);
+      if (target) {
+        handleSelectPreset(target);
+      }
+    },
+    [handleSelectPreset],
+  );
+
   const handleUpdateParam = useCallback(
     <K extends keyof DspMatrixParams>(key: K, value: DspMatrixParams[K]) => {
       setParams((prev) => ({ ...prev, [key]: value }));
@@ -402,7 +413,7 @@ export default function App() {
     setIsExporting(true);
     setExportMessage(null);
     try {
-      const blob = await renderProcessedWav(buffer, params, 30);
+      const blob = await renderProcessedWav(buffer, params);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -410,8 +421,12 @@ export default function App() {
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      setExportMessage('Đã xuất tệp WAV mô phỏng (tối đa 30 giây).');
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const mins = Math.floor(buffer.duration / 60);
+      const secs = Math.floor(buffer.duration % 60)
+        .toString()
+        .padStart(2, '0');
+      setExportMessage(`Đã xuất tệp WAV mô phỏng đủ độ dài gốc (${mins}:${secs}).`);
       window.setTimeout(() => setExportMessage(null), 3500);
     } catch {
       setExportMessage('Không thể xuất WAV. Hãy thử lại.');
@@ -533,12 +548,16 @@ export default function App() {
               depth={depth}
               contacts={contacts}
               bypassMode={bypassMode}
+              activePresetId={activePresetId}
+              snapMode={snapMode}
               stageLabelVi={stageLabelVi}
               stageLabelEn={stageLabelEn}
               onChangeConnector={handleChangeConnector}
               onChangeWiring={handleChangeWiring}
               onChangeDepth={handleChangeDepth}
               onChangeBypass={setBypassMode}
+              onToggleSnapMode={() => setSnapMode((v) => !v)}
+              onSelectDetent={handleSelectDetent}
             />
 
             <EquivalentCircuit
