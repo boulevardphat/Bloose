@@ -7,7 +7,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { JackStage } from './components/JackStage';
 import { SourceDock } from './components/SourceDock';
-import { DEMO_TRACKS, generateDemoBuffer } from './lib/demoSignals';
 import { audioEngine } from './lib/jackAudioEngine';
 import { FAULT_PRESETS, deriveSimulationFromDepth } from './lib/presets';
 import { renderProcessedWav } from './lib/wavExport';
@@ -16,7 +15,6 @@ import type {
   AudioSourceInfo,
   BypassMode,
   ConnectorType,
-  DemoTrackId,
   DspMatrixParams,
   FaultPreset,
   FaultPresetId,
@@ -24,11 +22,14 @@ import type {
   WiringStandard,
 } from './types/audio';
 
-const DEMO_LABELS: Record<DemoTrackId, string> = {
-  vocal_backing: 'Vocal + Nhạc nền',
-  channel_phase: 'Kiểm tra Trái / Phải',
-  pink_stereo: 'Nhiễu hồng stereo',
-};
+function toSafeFileSlug(name: string): string {
+  return name
+    .replace(/\.[^.]+$/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+}
 
 export default function App() {
   const initialPreset = FAULT_PRESETS[0];
@@ -44,25 +45,21 @@ export default function App() {
   const [params, setParams] = useState<DspMatrixParams>(initialPreset.params);
   const [bypassMode, setBypassMode] = useState<BypassMode>('B');
 
-  const [source, setSource] = useState<AudioSourceInfo>({
-    kind: 'demo',
-    demoId: 'vocal_backing',
-    title: DEMO_LABELS.vocal_backing,
-    subtitle: 'Nhạc mẫu',
-    duration: DEMO_TRACKS[0].durationSec,
-    sampleRate: 48000,
-    channels: 2,
-  });
+  const [source, setSource] = useState<AudioSourceInfo | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLiveCaptureActive, setIsLiveCaptureActive] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(0.85);
+  const [isMuted, setIsMuted] = useState(false);
   const [isLoadingSource, setIsLoadingSource] = useState(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const demoLoadedRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const hasExportableBuffer = Boolean(
+    source && (source.kind === 'file' || source.kind === 'youtube-stream'),
+  );
 
   useEffect(() => {
     audioEngine.updateDspParams(params);
@@ -73,8 +70,8 @@ export default function App() {
   }, [bypassMode]);
 
   useEffect(() => {
-    audioEngine.setVolume(volume);
-  }, [volume]);
+    audioEngine.setVolume(isMuted ? 0 : volume);
+  }, [isMuted, volume]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -87,39 +84,23 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       audioEngine.dispose();
     };
   }, []);
 
   const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
     setToast(msg);
-    window.setTimeout(() => setToast(null), 3200);
-  }, []);
-
-  const ensureDemoLoaded = useCallback((demoId: DemoTrackId, autoPlay = false) => {
-    const ctx = audioEngine.ensureContext();
-    const buf = generateDemoBuffer(ctx, demoId);
-    audioEngine.setBuffer(buf, autoPlay);
-    demoLoadedRef.current = true;
-    setSource({
-      kind: 'demo',
-      demoId,
-      title: DEMO_LABELS[demoId],
-      subtitle: 'Nhạc mẫu',
-      duration: buf.duration,
-      sampleRate: buf.sampleRate,
-      channels: buf.numberOfChannels,
-    });
-    setCurrentTime(0);
-    if (autoPlay) setIsPlaying(true);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
   }, []);
 
   const handleTogglePlay = useCallback(() => {
-    if (source.kind === 'youtube-embed') return;
-    if (!audioEngine.getBuffer()) {
-      ensureDemoLoaded(source.demoId ?? 'vocal_backing', true);
-      return;
-    }
+    if (!source || source.kind === 'youtube-embed' || source.kind === 'live-tab') return;
+    if (!audioEngine.getBuffer()) return;
     if (audioEngine.getIsPlaying()) {
       audioEngine.pause();
       setIsPlaying(false);
@@ -127,7 +108,7 @@ export default function App() {
       audioEngine.play();
       setIsPlaying(true);
     }
-  }, [ensureDemoLoaded, source.demoId, source.kind]);
+  }, [source]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -143,20 +124,18 @@ export default function App() {
         handleTogglePlay();
       } else if (e.key === 'b' || e.key === 'B') {
         setBypassMode((prev) => (prev === 'A' ? 'B' : 'A'));
+      } else if (e.key === 'm' || e.key === 'M') {
+        setIsMuted((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleTogglePlay]);
 
-  const handleSelectDemo = useCallback(
-    (id: DemoTrackId) => {
-      setSourceError(null);
-      setIsLiveCaptureActive(false);
-      ensureDemoLoaded(id, true);
-    },
-    [ensureDemoLoaded],
-  );
+  const handleChangeVolume = useCallback((nextVol: number) => {
+    setVolume(nextVol);
+    if (nextVol > 0) setIsMuted(false);
+  }, []);
 
   const handleUploadFile = useCallback(async (file: File) => {
     if (!file.type.startsWith('audio/') && !/\.(wav|mp3|flac|ogg|m4a|webm)$/i.test(file.name)) {
@@ -171,7 +150,6 @@ export default function App() {
       const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
       audioEngine.setBuffer(decoded, true);
       setIsLiveCaptureActive(false);
-      demoLoadedRef.current = true;
       setSource({
         kind: 'file',
         title: file.name,
@@ -256,7 +234,6 @@ export default function App() {
               const decoded = await ctx.decodeAudioData(bytes.slice(0));
               audioEngine.setBuffer(decoded, true);
               setIsLiveCaptureActive(false);
-              demoLoadedRef.current = true;
               setSource({
                 kind: 'youtube-stream',
                 videoId,
@@ -317,10 +294,8 @@ export default function App() {
     audioEngine.disconnectLiveStream();
     setIsLiveCaptureActive(false);
     setIsPlaying(false);
-    if (source.kind === 'live-tab') {
-      ensureDemoLoaded('vocal_backing', false);
-    }
-  }, [ensureDemoLoaded, source.kind]);
+    setSource((prev) => (prev?.kind === 'live-tab' ? null : prev));
+  }, []);
 
   const handleStartLiveCapture = useCallback(async () => {
     setSourceError(null);
@@ -331,7 +306,6 @@ export default function App() {
 
     let displayStream: MediaStream;
     try {
-      // Request suppressLocalAudioPlayback so the browser mutes the captured tab automatically (no echo!)
       const advancedConstraints = {
         video: true,
         audio: {
@@ -346,7 +320,6 @@ export default function App() {
       } as DisplayMediaStreamOptions;
       displayStream = await navigator.mediaDevices.getDisplayMedia(advancedConstraints);
     } catch (err) {
-      // Fallback for browsers rejecting newer Screen Capture hints (e.g. suppressLocalAudioPlayback / selfBrowserSurface)
       if (err instanceof TypeError) {
         try {
           displayStream = await navigator.mediaDevices.getDisplayMedia({
@@ -379,7 +352,6 @@ export default function App() {
     }
 
     const track = audioTracks[0];
-    // Explicitly reinforce suppression on the captured track if supported
     const trackSettings = track.getSettings() as MediaTrackSettings & {
       suppressLocalAudioPlayback?: boolean;
     };
@@ -389,9 +361,9 @@ export default function App() {
       audioEngine.disconnectLiveStream();
       setIsLiveCaptureActive(false);
       setIsPlaying(false);
+      setSource((prev) => (prev?.kind === 'live-tab' ? null : prev));
     });
 
-    // Switch away from an active YouTube iframe embed to avoid double playback inside Bloose itself
     const audioOnlyStream = new MediaStream(audioTracks);
     audioEngine.connectLiveStream(audioOnlyStream);
     setIsLiveCaptureActive(true);
@@ -409,9 +381,9 @@ export default function App() {
   }, []);
 
   const handleDismissEmbed = useCallback(() => {
-    ensureDemoLoaded('vocal_backing', false);
+    setSource(null);
     setIsPlaying(false);
-  }, [ensureDemoLoaded]);
+  }, []);
 
   const handleChangeDepth = useCallback(
     (nextDepth: number) => {
@@ -474,19 +446,19 @@ export default function App() {
   );
 
   const handleExportWav = useCallback(async () => {
-    let buffer = audioEngine.getBuffer();
-    if (!buffer) {
-      const ctx = audioEngine.ensureContext();
-      buffer = generateDemoBuffer(ctx, source.demoId ?? 'vocal_backing');
-      audioEngine.setBuffer(buffer, false);
+    const buffer = audioEngine.getBuffer();
+    if (!buffer || !hasExportableBuffer) {
+      showToast('Hãy nạp tệp nhạc hoặc YouTube trước khi xuất WAV.');
+      return;
     }
     setIsExporting(true);
     try {
       const blob = await renderProcessedWav(buffer, params);
       const url = URL.createObjectURL(blob);
+      const slug = source ? toSafeFileSlug(source.title) : '';
       const a = document.createElement('a');
       a.href = url;
-      a.download = `bloose-${activePresetId}.wav`;
+      a.download = `bloose-${slug ? `${slug}-` : ''}${activePresetId}.wav`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -497,7 +469,7 @@ export default function App() {
     } finally {
       setIsExporting(false);
     }
-  }, [activePresetId, params, showToast, source.demoId]);
+  }, [activePresetId, hasExportableBuffer, params, showToast, source]);
 
   return (
     <div className="min-h-screen bg-[#F5F6F8] text-[#111318] flex flex-col">
@@ -514,8 +486,8 @@ export default function App() {
           <button
             type="button"
             onClick={handleExportWav}
-            disabled={isExporting}
-            className="inline-flex items-center gap-2 px-4 py-2 min-h-[38px] text-sm font-medium rounded-xl bg-[#111318] text-white hover:bg-[#232730] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            disabled={isExporting || !hasExportableBuffer}
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[38px] text-sm font-medium rounded-xl bg-[#111318] text-white hover:bg-[#232730] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Download className="w-4 h-4" strokeWidth={1.75} />
             {isExporting ? 'Đang xuất...' : 'Xuất WAV'}
@@ -559,22 +531,23 @@ export default function App() {
           isPlaying={isPlaying}
           isLiveCaptureActive={isLiveCaptureActive}
           currentTime={currentTime}
-          duration={source.duration}
+          duration={source?.duration ?? 0}
           volume={volume}
+          isMuted={isMuted}
           isLoadingSource={isLoadingSource}
           sourceError={sourceError}
-          onSelectDemo={handleSelectDemo}
           onUploadFile={handleUploadFile}
           onLoadYouTube={handleLoadYouTube}
           onStartLiveCapture={handleStartLiveCapture}
           onStopLiveCapture={handleStopLiveCapture}
           onDismissEmbed={handleDismissEmbed}
           onTogglePlay={handleTogglePlay}
+          onToggleMute={() => setIsMuted((prev) => !prev)}
           onSeek={(sec) => {
             audioEngine.seek(sec);
             setCurrentTime(sec);
           }}
-          onChangeVolume={setVolume}
+          onChangeVolume={handleChangeVolume}
         />
       </main>
     </div>

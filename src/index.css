@@ -37,10 +37,18 @@
 .bloose-slider {
   -webkit-appearance: none;
   appearance: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
   height: 4px;
   border-radius: 9999px;
   background: #e2e5ec;
   cursor: pointer;
+}
+
+.bloose-slider:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .bloose-slider::-webkit-slider-thumb {

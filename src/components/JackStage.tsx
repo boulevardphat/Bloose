@@ -175,15 +175,18 @@ export const JackStage: React.FC<JackStageProps> = ({
       </div>
 
       {/* Luminous Light-Mode 3.5 mm Jack Cutaway */}
-      <div className="jack-well rounded-2xl px-3 sm:px-6 pt-5 pb-4 select-none">
+      <div className="jack-well rounded-2xl px-3 sm:px-6 pt-5 pb-4 select-none overflow-hidden">
         <svg
           ref={svgRef}
           viewBox="0 0 720 198"
-          className="w-full h-auto block overflow-visible"
+          className="w-full h-auto block"
           role="img"
           aria-label="Kéo đầu cắm jack 3.5 mm sang phải hoặc sang trái"
         >
           <defs>
+            <clipPath id="jackStageClip">
+              <rect x="0" y="0" width="720" height="198" rx="10" />
+            </clipPath>
             <linearGradient id="blooseBrass" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#F0DCAA" />
               <stop offset="28%" stopColor="#FAF0D4" />
@@ -204,6 +207,8 @@ export const JackStage: React.FC<JackStageProps> = ({
               <feDropShadow dx="0" dy="8" stdDeviation="7" floodColor="#111318" floodOpacity="0.14" />
             </filter>
           </defs>
+
+          <g clipPath="url(#jackStageClip)">
 
           {/* Subtle clickable detent track at top */}
           <line x1="128" y1="16" x2={128 + maxTravelPx} y2="16" stroke="#DCE1E9" strokeWidth="2" strokeLinecap="round" />
@@ -431,6 +436,7 @@ export const JackStage: React.FC<JackStageProps> = ({
           {/* Front socket collar lip */}
           <rect x="366" y="44" width="11" height="28" rx="4" fill="#CBD5E1" />
           <rect x="366" y="134" width="11" height="28" rx="4" fill="#CBD5E1" />
+          </g>
         </svg>
 
         {/* Smooth scrubber + minimal controls */}
@@ -509,7 +515,7 @@ export const JackStage: React.FC<JackStageProps> = ({
 
       {/* 7 clean, one-tap presets */}
       <div
-        className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2"
+        className="flex flex-wrap gap-2"
         role="group"
         aria-label="Chọn nhanh trạng thái cắm jack"
       >
@@ -520,7 +526,7 @@ export const JackStage: React.FC<JackStageProps> = ({
               key={preset.id}
               type="button"
               onClick={() => onSelectPreset(preset)}
-              className={`px-3 py-2.5 min-h-[44px] text-sm font-medium rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+              className={`flex-1 min-w-[98px] px-3 py-2.5 min-h-[44px] text-sm font-medium rounded-xl transition-all whitespace-nowrap cursor-pointer ${
                 active
                   ? 'bg-[#111318] text-white shadow-sm'
                   : 'bg-[#F5F6F8] text-[#323842] hover:bg-[#EBEEF3]'
