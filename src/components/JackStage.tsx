@@ -1,9 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { JACK_DETENTS, findNearestDetent } from '../lib/presets';
+import { FAULT_PRESETS, JACK_DETENTS, findNearestDetent } from '../lib/presets';
 import type {
   BypassMode,
   ConnectorType,
   ContactStatus,
+  FaultPreset,
   FaultPresetId,
   PoleContacts,
   WiringStandard,
@@ -12,46 +13,28 @@ import type {
 interface JackStageProps {
   connector: ConnectorType;
   wiring: WiringStandard;
-  depth: number; // 0 = seated, 1 = pulled out
+  depth: number;
   contacts: PoleContacts;
   bypassMode: BypassMode;
   activePresetId: FaultPresetId;
   snapMode: boolean;
-  stageLabelVi: string;
-  stageLabelEn: string;
+  stageLabel: string;
+  stageDesc: string;
+  isPlaying: boolean;
   onChangeConnector: (c: ConnectorType) => void;
   onChangeWiring: (w: WiringStandard) => void;
   onChangeDepth: (d: number) => void;
   onChangeBypass: (m: BypassMode) => void;
   onToggleSnapMode: () => void;
+  onSelectPreset: (preset: FaultPreset) => void;
   onSelectDetent: (presetId: Exclude<FaultPresetId, 'custom'>) => void;
 }
 
-const CONTACT_META: Record<ContactStatus, { glyph: string; label: string; colorClass: string; stroke: string }> = {
-  contact: {
-    glyph: '●',
-    label: 'Tiếp xúc · OK',
-    colorClass: 'text-[#34D399]',
-    stroke: '#34D399',
-  },
-  partial: {
-    glyph: '▲',
-    label: 'Chập chờn · Loose',
-    colorClass: 'text-[#E5A93B]',
-    stroke: '#E5A93B',
-  },
-  short: {
-    glyph: '⇄',
-    label: 'Chập cực · Short',
-    colorClass: 'text-[#F97316]',
-    stroke: '#F97316',
-  },
-  open: {
-    glyph: '×',
-    label: 'Hở mạch · Open',
-    colorClass: 'text-[#EF4444]',
-    stroke: '#EF4444',
-  },
+const CONTACT_COLOR: Record<ContactStatus, string> = {
+  contact: '#10B981',
+  partial: '#F59E0B',
+  short: '#EA580C',
+  open: '#CBD5E1',
 };
 
 export const JackStage: React.FC<JackStageProps> = ({
@@ -62,22 +45,26 @@ export const JackStage: React.FC<JackStageProps> = ({
   bypassMode,
   activePresetId,
   snapMode,
-  stageLabelVi,
-  stageLabelEn,
+  stageLabel,
+  stageDesc,
+  isPlaying,
   onChangeConnector,
   onChangeWiring,
   onChangeDepth,
   onChangeBypass,
   onToggleSnapMode,
+  onSelectPreset,
   onSelectDetent,
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ clientX: number; startDepth: number } | null>(null);
 
-  // Plug horizontal translation: depth=0 -> seated inside socket; depth=1 -> pulled 228px right
-  const maxTravelPx = 228;
+  const maxTravelPx = 224;
   const offsetX = depth * maxTravelPx;
+  const isTrrs = connector === 'TRRS';
+  const sleeveRole = isTrrs ? (wiring === 'CTIA' ? 'GND' : 'MIC') : 'GND';
+  const ring2Role = isTrrs ? (wiring === 'CTIA' ? 'MIC' : 'GND') : '';
 
   const stepDetent = (delta: 1 | -1) => {
     const currentIdx = JACK_DETENTS.findIndex((d) => d.presetId === activePresetId);
@@ -98,8 +85,7 @@ export const JackStage: React.FC<JackStageProps> = ({
   const handlePointerMove = (e: React.PointerEvent<SVGGElement>) => {
     if (!dragging || !dragStartRef.current || !svgRef.current) return;
     const rect = svgRef.current.getBoundingClientRect();
-    const viewBoxWidth = 760;
-    const scale = viewBoxWidth / Math.max(1, rect.width);
+    const scale = 720 / Math.max(1, rect.width);
     const deltaSvgX = (e.clientX - dragStartRef.current.clientX) * scale;
     const rawDepth = Math.max(0, Math.min(1, dragStartRef.current.startDepth + deltaSvgX / maxTravelPx));
     if (snapMode) {
@@ -113,162 +99,116 @@ export const JackStage: React.FC<JackStageProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<SVGGElement>) => {
-    if (dragging) {
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      setDragging(false);
-      dragStartRef.current = null;
+    if (!dragging) return;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
+    setDragging(false);
+    dragStartRef.current = null;
   };
 
-  const isTrrs = connector === 'TRRS';
-  const sleeveRole = isTrrs ? (wiring === 'CTIA' ? 'GND' : 'MIC') : 'GND';
-  const ring2Role = isTrrs ? (wiring === 'CTIA' ? 'MIC' : 'GND') : 'N/A';
-
-  const poleRows: Array<{
-    key: string;
-    name: string;
-    signal: string;
-    status: ContactStatus;
-  }> = [
-    { key: 'tip', name: 'Tip (Đầu)', signal: 'L · Left', status: contacts.tip },
-    { key: 'ring1', name: 'Ring 1', signal: 'R · Right', status: contacts.ring1 },
-    ...(isTrrs
-      ? [{ key: 'ring2', name: 'Ring 2', signal: ring2Role, status: contacts.ring2 }]
-      : []),
-    { key: 'sleeve', name: 'Sleeve (Thân)', signal: sleeveRole, status: contacts.sleeve },
-  ];
-
-  // Seated socket spring pin X positions (inside socket cavity)
-  const pinTipX = 188;
-  const pinRing1X = 248;
-  const pinRing2X = 304;
-  const pinSleeveX = 362;
+  const pinTipX = 166;
+  const pinRing1X = 224;
+  const pinRing2X = 278;
+  const pinSleeveX = 336;
 
   return (
     <section
-      id="simulator"
-      className="bg-[#111419] border border-[#262C36] flex flex-col"
-      aria-label="Khu vực mô phỏng vật lý jack 3.5 mm"
+      id="jack"
+      className="surface-card rounded-3xl p-5 sm:p-7 flex flex-col gap-5"
+      aria-label="Mô phỏng cắm lỏng jack 3.5 mm"
     >
-      {/* Top stage toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#262C36]">
-        <div className="flex items-center gap-3 min-w-0">
-          <h2 className="font-display text-base font-semibold tracking-wide text-[#ECEFF4] whitespace-nowrap">
-            Cắt lớp jack 3.5 mm
-          </h2>
-          <span className="text-[#4B5563]" aria-hidden="true">·</span>
-          <span className="text-xs font-mono text-[#9BA5B4] truncate">
-            {stageLabelVi} / {stageLabelEn}
-          </span>
+      {/* Clean top row: state headline + instant A/B toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-[#111318] leading-tight">
+              {bypassMode === 'A' ? 'Âm thanh gốc' : stageLabel}
+            </h1>
+            {isPlaying && (
+              <span
+                className="inline-flex items-end gap-[2.5px] h-4 shrink-0"
+                aria-hidden="true"
+              >
+                <span className="w-[3px] h-full rounded-full bg-[#2563EB] origin-bottom animate-eq-1" />
+                <span className="w-[3px] h-full rounded-full bg-[#2563EB] origin-bottom animate-eq-2" />
+                <span className="w-[3px] h-full rounded-full bg-[#2563EB] origin-bottom animate-eq-3" />
+              </span>
+            )}
+          </div>
+          <p className="text-sm text-[#5C6470] mt-1">
+            {bypassMode === 'A' ? 'Đang nghe trực tiếp tín hiệu chưa mô phỏng' : stageDesc}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Connector selector */}
-          <div className="flex border border-[#262C36] bg-[#0A0C0F]" role="group" aria-label="Loại jack">
-            {(['TRS', 'TRRS'] as ConnectorType[]).map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => onChangeConnector(c)}
-                className={`px-3 py-1.5 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  connector === c
-                    ? 'bg-[#222833] text-[#ECEFF4]'
-                    : 'text-[#8B95A5] hover:text-[#ECEFF4]'
-                }`}
-              >
-                {c === 'TRS' ? 'TRS 3 cực' : 'TRRS 4 cực'}
-              </button>
-            ))}
-          </div>
-
-          {/* Wiring standard */}
-          <div className="flex border border-[#262C36] bg-[#0A0C0F]" role="group" aria-label="Chuẩn đấu dây">
-            {(['CTIA', 'OMTP'] as WiringStandard[]).map((w) => (
-              <button
-                key={w}
-                type="button"
-                disabled={connector === 'TRS'}
-                onClick={() => onChangeWiring(w)}
-                className={`px-2.5 py-1.5 text-xs font-mono font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  connector === 'TRS'
-                    ? 'text-[#4B5563] cursor-not-allowed'
-                    : wiring === w
-                      ? 'bg-[#222833] text-[#E5A93B] cursor-pointer'
-                      : 'text-[#8B95A5] hover:text-[#ECEFF4] cursor-pointer'
-                }`}
-              >
-                {w}
-              </button>
-            ))}
-          </div>
-
-          {/* Instant A/B Bypass Switch */}
-          <div className="flex border border-[#37404E] bg-[#0A0C0F]" role="group" aria-label="So sánh A/B">
-            <button
-              type="button"
-              onClick={() => onChangeBypass('A')}
-              className={`px-3 py-1.5 text-xs font-mono font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                bypassMode === 'A'
-                  ? 'bg-[#38BDF8] text-[#0A0C0F]'
-                  : 'text-[#9BA5B4] hover:text-[#ECEFF4]'
-              }`}
-            >
-              A · Gốc
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeBypass('B')}
-              className={`px-3 py-1.5 text-xs font-mono font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                bypassMode === 'B'
-                  ? 'bg-[#E5A93B] text-[#0A0C0F]'
-                  : 'text-[#9BA5B4] hover:text-[#ECEFF4]'
-              }`}
-            >
-              B · Mô phỏng
-            </button>
-          </div>
+        {/* Instant A/B Segmented Switch */}
+        <div
+          className="inline-flex self-start sm:self-center p-1 rounded-xl bg-[#F1F3F7] shrink-0"
+          role="group"
+          aria-label="So sánh âm gốc và mô phỏng"
+        >
+          <button
+            type="button"
+            onClick={() => onChangeBypass('A')}
+            className={`px-4 py-2 min-h-[40px] text-sm font-medium rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              bypassMode === 'A'
+                ? 'bg-white text-[#111318] shadow-sm'
+                : 'text-[#5C6470] hover:text-[#111318]'
+            }`}
+          >
+            Gốc
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeBypass('B')}
+            className={`px-4 py-2 min-h-[40px] text-sm font-medium rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              bypassMode === 'B'
+                ? 'bg-[#2563EB] text-white shadow-sm'
+                : 'text-[#5C6470] hover:text-[#111318]'
+            }`}
+          >
+            Mô phỏng
+          </button>
         </div>
       </div>
 
-      {/* Interactive SVG Jack Cutaway */}
-      <div className="relative lab-grid-bg px-4 pt-4 pb-3 select-none overflow-x-auto">
-        <div className="flex items-center justify-between text-[11px] font-mono text-[#7C8798] mb-1">
-          <span>← Đẩy vào để cắm kín (0%)</span>
-          <span>Kéo đầu cắm sang phải để rút lỏng →</span>
-        </div>
-
+      {/* Luminous Light-Mode 3.5 mm Jack Cutaway */}
+      <div className="jack-well rounded-2xl px-3 sm:px-6 pt-5 pb-4 select-none">
         <svg
           ref={svgRef}
-          viewBox="0 0 760 220"
-          className="w-full min-w-[540px] h-auto block"
+          viewBox="0 0 720 198"
+          className="w-full h-auto block overflow-visible"
           role="img"
-          aria-label="Sơ đồ cắt lớp ổ cắm và đầu jack 3.5 mm có thể kéo rút"
+          aria-label="Kéo đầu cắm jack 3.5 mm sang phải hoặc sang trái"
         >
           <defs>
-            <linearGradient id="brassMetal" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#D7B26D" />
-              <stop offset="35%" stopColor="#F0D49B" />
-              <stop offset="70%" stopColor="#A67E38" />
-              <stop offset="100%" stopColor="#7C5C24" />
+            <linearGradient id="blooseBrass" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#F0DCAA" />
+              <stop offset="28%" stopColor="#FAF0D4" />
+              <stop offset="68%" stopColor="#C9A255" />
+              <stop offset="100%" stopColor="#A6823B" />
             </linearGradient>
-            <linearGradient id="barrelMetal" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#4B5563" />
-              <stop offset="30%" stopColor="#6B7280" />
-              <stop offset="75%" stopColor="#1F2937" />
-              <stop offset="100%" stopColor="#111827" />
+            <linearGradient id="blooseShell" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#FFFFFF" />
+              <stop offset="100%" stopColor="#EAEDF2" />
             </linearGradient>
-            <clipPath id="socketClip">
-              <rect x="80" y="34" width="330" height="150" />
-            </clipPath>
+            <linearGradient id="blooseGrip" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#3B4250" />
+              <stop offset="25%" stopColor="#262B35" />
+              <stop offset="85%" stopColor="#14171D" />
+              <stop offset="100%" stopColor="#0E1014" />
+            </linearGradient>
+            <filter id="plugShadow" x="-10%" y="-20%" width="120%" height="160%">
+              <feDropShadow dx="0" dy="8" stdDeviation="7" floodColor="#111318" floodOpacity="0.14" />
+            </filter>
           </defs>
 
-          {/* Discrete Fault Detent Ticks (Clickable directly on SVG) */}
-          {JACK_DETENTS.map((detent, idx) => {
-            const tx = 148 + detent.depth * maxTravelPx;
+          {/* Subtle clickable detent track at top */}
+          <line x1="128" y1="16" x2={128 + maxTravelPx} y2="16" stroke="#DCE1E9" strokeWidth="2" strokeLinecap="round" />
+          {JACK_DETENTS.map((detent) => {
+            const tx = 128 + detent.depth * maxTravelPx;
             const isActive = activePresetId === detent.presetId;
             return (
               <g
@@ -276,127 +216,117 @@ export const JackStage: React.FC<JackStageProps> = ({
                 onClick={() => onSelectDetent(detent.presetId)}
                 style={{ cursor: 'pointer' }}
               >
-                <line
-                  x1={tx}
-                  y1="14"
-                  x2={tx}
-                  y2="28"
-                  stroke={isActive ? '#E5A93B' : '#37404E'}
-                  strokeWidth={isActive ? '2.5' : '1'}
+                <circle cx={tx} cy="16" r="12" fill="transparent" />
+                <circle
+                  cx={tx}
+                  cy="16"
+                  r={isActive ? 5 : 3}
+                  fill={isActive ? '#2563EB' : '#B9C2D0'}
+                  style={{ transition: 'r 160ms ease, fill 160ms ease' }}
                 />
-                {isActive && (
-                  <rect x={tx - 3} y="24" width="6" height="6" fill="#E5A93B" />
-                )}
+              </g>
+            );
+          })}
+
+          {/* Machined Aluminum Socket Chassis */}
+          <rect
+            x="24"
+            y="44"
+            width="352"
+            height="118"
+            rx="18"
+            fill="url(#blooseShell)"
+            stroke="#D6DCE6"
+            strokeWidth="1.5"
+          />
+          {/* Inner cavity */}
+          <rect x="114" y="72" width="262" height="62" rx="8" fill="#E3E7EE" />
+          <rect x="114" y="72" width="262" height="10" rx="4" fill="#D5DBE5" opacity="0.7" />
+
+          {/* Minimal spring-leaf contact pins */}
+          {[
+            { x: pinTipX, label: 'L', status: contacts.tip, top: true },
+            { x: pinRing1X, label: 'R', status: contacts.ring1, top: true },
+            ...(isTrrs ? [{ x: pinRing2X, label: ring2Role === 'MIC' ? 'M' : 'G', status: contacts.ring2, top: true }] : []),
+            { x: pinSleeveX, label: sleeveRole === 'MIC' ? 'M' : 'G', status: contacts.sleeve, top: false },
+          ].map((pin) => {
+            const color = CONTACT_COLOR[pin.status];
+            return pin.top ? (
+              <g key={pin.x}>
+                <line x1={pin.x} y1="44" x2={pin.x} y2="79" stroke={color} strokeWidth="2.5" strokeLinecap="round" />
+                <circle cx={pin.x} cy="80" r="4.5" fill={color} />
                 <text
-                  x={tx}
-                  y="10"
-                  fill={isActive ? '#E5A93B' : '#7C8798'}
-                  fontSize="9.5"
-                  fontWeight={isActive ? '600' : '400'}
+                  x={pin.x}
+                  y="37"
+                  fill="#5C6470"
+                  fontSize="10"
+                  fontWeight="600"
                   fontFamily="IBM Plex Mono, monospace"
                   textAnchor="middle"
                 >
-                  N{idx + 1}
+                  {pin.label}
+                </text>
+              </g>
+            ) : (
+              <g key={pin.x}>
+                <line x1={pin.x} y1="127" x2={pin.x} y2="162" stroke={color} strokeWidth="2.5" strokeLinecap="round" />
+                <circle cx={pin.x} cy="126" r="4.5" fill={color} />
+                <text
+                  x={pin.x}
+                  y="179"
+                  fill="#5C6470"
+                  fontSize="10"
+                  fontWeight="600"
+                  fontFamily="IBM Plex Mono, monospace"
+                  textAnchor="middle"
+                >
+                  {pin.label}
                 </text>
               </g>
             );
           })}
 
-          {/* Socket Chassis (Left fixed unit) */}
-          <rect x="20" y="42" width="390" height="136" fill="#0F1318" stroke="#37404E" strokeWidth="1.5" />
-          {/* Inner cavity */}
-          <rect x="130" y="74" width="280" height="72" fill="#07090C" stroke="#262C36" strokeWidth="1" />
-          {/* Chassis label */}
-          <text x="34" y="64" fill="#9BA5B4" fontSize="11" fontFamily="IBM Plex Mono, monospace">
-            Ổ CẮM 3.5 MM ({connector})
-          </text>
-          <text x="34" y="164" fill="#6B7686" fontSize="10" fontFamily="IBM Plex Mono, monospace">
-            DAC / AMP SOCKET
-          </text>
-
-          {/* Socket inner spring-leaf contact pins (top rail) */}
-          {/* Tip contact pin */}
-          <g>
-            <line x1={pinTipX} y1="42" x2={pinTipX} y2="83" stroke={CONTACT_META[contacts.tip].stroke} strokeWidth="2" />
-            <path
-              d={`M ${pinTipX - 10} 75 L ${pinTipX} 86 L ${pinTipX + 10} 75`}
-              fill="none"
-              stroke={CONTACT_META[contacts.tip].stroke}
-              strokeWidth="2.5"
-            />
-            <text x={pinTipX} y="36" fill={CONTACT_META[contacts.tip].stroke} fontSize="10" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              L (Tip)
-            </text>
-          </g>
-
-          {/* Ring 1 contact pin */}
-          <g>
-            <line x1={pinRing1X} y1="42" x2={pinRing1X} y2="83" stroke={CONTACT_META[contacts.ring1].stroke} strokeWidth="2" />
-            <path
-              d={`M ${pinRing1X - 10} 75 L ${pinRing1X} 86 L ${pinRing1X + 10} 75`}
-              fill="none"
-              stroke={CONTACT_META[contacts.ring1].stroke}
-              strokeWidth="2.5"
-            />
-            <text x={pinRing1X} y="36" fill={CONTACT_META[contacts.ring1].stroke} fontSize="10" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              R (Ring1)
-            </text>
-          </g>
-
-          {/* Ring 2 contact pin (only TRRS) */}
-          {isTrrs && (
-            <g>
-              <line x1={pinRing2X} y1="42" x2={pinRing2X} y2="83" stroke={CONTACT_META[contacts.ring2].stroke} strokeWidth="2" />
-              <path
-                d={`M ${pinRing2X - 9} 75 L ${pinRing2X} 86 L ${pinRing2X + 9} 75`}
-                fill="none"
-                stroke={CONTACT_META[contacts.ring2].stroke}
-                strokeWidth="2.5"
-              />
-              <text x={pinRing2X} y="36" fill={CONTACT_META[contacts.ring2].stroke} fontSize="10" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-                {ring2Role}
-              </text>
-            </g>
-          )}
-
-          {/* Sleeve contact pin (bottom rail for clarity) */}
-          <g>
-            <line x1={pinSleeveX} y1="138" x2={pinSleeveX} y2="178" stroke={CONTACT_META[contacts.sleeve].stroke} strokeWidth="2" />
-            <path
-              d={`M ${pinSleeveX - 10} 146 L ${pinSleeveX} 135 L ${pinSleeveX + 10} 146`}
-              fill="none"
-              stroke={CONTACT_META[contacts.sleeve].stroke}
-              strokeWidth="2.5"
-            />
-            <text x={pinSleeveX} y="196" fill={CONTACT_META[contacts.sleeve].stroke} fontSize="10" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              {sleeveRole} (Sleeve)
-            </text>
-          </g>
-
-          {/* Tip-Ring short arc indicator when bridged */}
+          {/* Subtle short arc when Tip & Ring are bridged */}
           {contacts.tip === 'short' && contacts.ring1 === 'short' && (
             <path
-              d={`M ${pinTipX} 86 Q ${(pinTipX + pinRing1X) / 2} 102 ${pinRing1X} 86`}
+              d={`M ${pinTipX} 80 Q ${(pinTipX + pinRing1X) / 2} 96 ${pinRing1X} 80`}
               fill="none"
-              stroke="#F97316"
-              strokeWidth="2"
-              strokeDasharray="4 2"
+              stroke="#EA580C"
+              strokeWidth="2.5"
+              strokeDasharray="4 3"
+              strokeLinecap="round"
             />
           )}
 
-          {/* Draggable 3.5 mm Plug Assembly */}
+          {/* Subtle brand etching on socket */}
+          <text
+            x="48"
+            y="107"
+            fill="#94A0B2"
+            fontSize="11"
+            fontWeight="600"
+            fontFamily="IBM Plex Mono, monospace"
+            letterSpacing="0.06em"
+          >
+            3.5
+          </text>
+
+          {/* Draggable Plug Assembly */}
           <g
             transform={`translate(${offsetX}, 0)`}
+            filter="url(#plugShadow)"
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
             style={{
               cursor: dragging ? 'grabbing' : 'grab',
-              transition: dragging && !snapMode ? 'none' : 'transform 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+              touchAction: 'none',
+              transition:
+                dragging && !snapMode ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
             role="slider"
-            aria-label="Đầu jack 3.5 mm"
+            aria-label="Đầu cắm jack 3.5 mm"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={Math.round(depth * 100)}
@@ -413,165 +343,191 @@ export const JackStage: React.FC<JackStageProps> = ({
               }
             }}
           >
-            {/* Tip (cone + neck) */}
-            <polygon points="154,110 174,90 198,90 198,130 174,130" fill="url(#brassMetal)" stroke="#0A0C0F" strokeWidth="1" />
-            <rect x="198" y="96" width="12" height="28" fill="#1E242D" stroke="#0A0C0F" strokeWidth="1" />
+            {/* Brass tip */}
+            <path
+              d="M132,103 L152,85 L176,85 L176,121 L152,121 Z"
+              fill="url(#blooseBrass)"
+              stroke="#9D7A35"
+              strokeWidth="0.75"
+            />
+            <rect x="176" y="91" width="10" height="24" fill="#A9853B" />
 
-            {/* Insulator Ring 1 */}
-            <rect x="210" y="88" width="9" height="44" fill="#0A0C0F" />
+            {/* Insulator 1 */}
+            <rect x="186" y="84" width="8" height="38" fill="#181B22" />
 
-            {/* Ring 1 (R) */}
-            <rect x="219" y="88" width="54" height="44" fill="url(#brassMetal)" stroke="#0A0C0F" strokeWidth="1" />
+            {/* Ring 1 */}
+            <rect
+              x="194"
+              y="84"
+              width="52"
+              height="38"
+              fill="url(#blooseBrass)"
+              stroke="#9D7A35"
+              strokeWidth="0.75"
+            />
 
-            {/* Insulator Ring 2 */}
-            <rect x="273" y="88" width="9" height="44" fill="#0A0C0F" />
+            {/* Insulator 2 */}
+            <rect x="246" y="84" width="8" height="38" fill="#181B22" />
 
-            {/* Ring 2 (if TRRS) or extended Sleeve (if TRS) */}
             {isTrrs ? (
               <>
-                <rect x="282" y="88" width="44" height="44" fill="url(#brassMetal)" stroke="#0A0C0F" strokeWidth="1" />
-                <rect x="326" y="88" width="9" height="44" fill="#0A0C0F" />
-                <rect x="335" y="88" width="75" height="44" fill="url(#brassMetal)" stroke="#0A0C0F" strokeWidth="1" />
+                <rect
+                  x="254"
+                  y="84"
+                  width="42"
+                  height="38"
+                  fill="url(#blooseBrass)"
+                  stroke="#9D7A35"
+                  strokeWidth="0.75"
+                />
+                <rect x="296" y="84" width="8" height="38" fill="#181B22" />
+                <rect
+                  x="304"
+                  y="84"
+                  width="70"
+                  height="38"
+                  fill="url(#blooseBrass)"
+                  stroke="#9D7A35"
+                  strokeWidth="0.75"
+                />
               </>
             ) : (
-              <rect x="282" y="88" width="128" height="44" fill="url(#brassMetal)" stroke="#0A0C0F" strokeWidth="1" />
+              <rect
+                x="254"
+                y="84"
+                width="120"
+                height="38"
+                fill="url(#blooseBrass)"
+                stroke="#9D7A35"
+                strokeWidth="0.75"
+              />
             )}
 
-            {/* Band micro-labels inside brass */}
-            <text x="182" y="114" fill="#111419" fontSize="11" fontWeight="700" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              T
-            </text>
-            <text x="246" y="114" fill="#111419" fontSize="11" fontWeight="700" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-              R1
-            </text>
-            {isTrrs ? (
-              <>
-                <text x="304" y="114" fill="#111419" fontSize="11" fontWeight="700" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-                  R2
-                </text>
-                <text x="372" y="114" fill="#111419" fontSize="11" fontWeight="700" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-                  S
-                </text>
-              </>
-            ) : (
-              <text x="346" y="114" fill="#111419" fontSize="11" fontWeight="700" fontFamily="IBM Plex Mono, monospace" textAnchor="middle">
-                S (GND)
-              </text>
-            )}
-
-            {/* Connector collar & grip barrel */}
-            <rect x="410" y="78" width="18" height="64" fill="#2A313D" stroke="#0A0C0F" strokeWidth="1" />
-            <rect x="428" y="64" width="104" height="92" fill="url(#barrelMetal)" stroke="#4B5563" strokeWidth="1.2" />
-            {/* Knurling grip grooves */}
-            {[442, 452, 462, 472, 482, 492, 502, 512].map((gx) => (
-              <line key={gx} x1={gx} y1="74" x2={gx} y2="146" stroke="#111419" strokeWidth="2" />
+            {/* Machined dark grip housing */}
+            <rect x="374" y="75" width="14" height="56" rx="2" fill="#4B5563" />
+            <rect x="388" y="62" width="106" height="82" rx="12" fill="url(#blooseGrip)" />
+            {/* Signature Bloose cobalt ring */}
+            <rect x="398" y="62" width="6" height="82" fill={dragging ? '#60A5FA' : '#2563EB'} />
+            {/* Subtle grip ridges */}
+            {[424, 434, 444, 454, 464, 474].map((gx) => (
+              <line
+                key={gx}
+                x1={gx}
+                y1="76"
+                x2={gx}
+                y2="130"
+                stroke="#FFFFFF"
+                strokeOpacity="0.1"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
             ))}
-            {/* Active amber grip stripe */}
-            <rect x="428" y="64" width="5" height="92" fill={dragging ? '#F0BA52' : '#E5A93B'} />
-            {/* Strain relief & cable */}
-            <rect x="532" y="90" width="28" height="40" fill="#1F242D" stroke="#37404E" strokeWidth="1" />
-            <line x1="560" y1="110" x2="758" y2="110" stroke="#2D3542" strokeWidth="12" />
-            <line x1="560" y1="108" x2="758" y2="108" stroke="#475569" strokeWidth="2" />
+            {/* Strain relief & braided cable */}
+            <rect x="494" y="86" width="24" height="34" rx="5" fill="#1F242D" />
+            <line x1="518" y1="103" x2="720" y2="103" stroke="#2B313C" strokeWidth="10" strokeLinecap="round" />
+            <line x1="518" y1="101" x2="720" y2="101" stroke="#4B5563" strokeWidth="1.5" strokeLinecap="round" />
           </g>
 
-          {/* Socket Front Bezel (overlay right lip) */}
-          <rect x="398" y="42" width="14" height="32" fill="#2D3542" stroke="#4B5563" strokeWidth="1" />
-          <rect x="398" y="146" width="14" height="32" fill="#2D3542" stroke="#4B5563" strokeWidth="1" />
+          {/* Front socket collar lip */}
+          <rect x="366" y="44" width="11" height="28" rx="4" fill="#CBD5E1" />
+          <rect x="366" y="134" width="11" height="28" rx="4" fill="#CBD5E1" />
         </svg>
 
-        {/* Interactive 7-notch fault rail */}
-        <div
-          className="mt-2 grid grid-cols-4 sm:grid-cols-7 gap-1"
-          role="group"
-          aria-label="Chọn nhanh theo từng nấc lỗi jack"
-        >
-          {JACK_DETENTS.map((detent, idx) => {
-            const active = activePresetId === detent.presetId;
-            return (
-              <button
-                key={detent.presetId}
-                type="button"
-                onClick={() => onSelectDetent(detent.presetId)}
-                className={`px-2 py-1.5 text-[11px] font-mono border transition-colors whitespace-nowrap truncate cursor-pointer ${
-                  active
-                    ? 'bg-[#E5A93B] border-[#E5A93B] text-[#0A0C0F] font-semibold'
-                    : 'bg-[#0D1014] border-[#262C36] text-[#9BA5B4] hover:border-[#E5A93B] hover:text-[#ECEFF4]'
-                }`}
-              >
-                {idx + 1}. {detent.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Fine depth scrubber + Snap Detent toggle */}
-        <div className="mt-3 pt-3 border-t border-[#202630] flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="flex items-center justify-between sm:justify-start gap-3 min-w-[175px]">
-            <label htmlFor="jack-depth-slider" className="text-xs font-mono text-[#9BA5B4] whitespace-nowrap">
-              Độ cắm lỏng · Depth
-            </label>
-            <span className="text-sm font-mono font-semibold tabular-nums text-[#E5A93B]">
+        {/* Smooth scrubber + minimal controls */}
+        <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <span className="text-xs font-mono tabular-nums text-[#5C6470] w-9 text-right shrink-0">
               {Math.round(depth * 100)}%
             </span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.01}
+              value={depth}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                if (snapMode) {
+                  onSelectDetent(findNearestDetent(raw).presetId);
+                } else {
+                  onChangeDepth(raw);
+                }
+              }}
+              className="bloose-slider flex-1"
+              aria-label="Độ rút jack 3.5 mm"
+            />
           </div>
-          <input
-            id="jack-depth-slider"
-            type="range"
-            min={0}
-            max={1}
-            step={0.01}
-            value={depth}
-            onChange={(e) => {
-              const raw = Number(e.target.value);
-              if (snapMode) {
-                const detent = findNearestDetent(raw);
-                onSelectDetent(detent.presetId);
-              } else {
-                onChangeDepth(raw);
-              }
-            }}
-            className="lab-slider flex-1"
-            aria-label="Thanh trượt độ cắm lỏng jack 3.5 mm"
-          />
-          <button
-            type="button"
-            onClick={onToggleSnapMode}
-            aria-pressed={snapMode}
-            className={`px-3 py-1.5 text-xs font-mono border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              snapMode
-                ? 'bg-[#1D180F] border-[#E5A93B] text-[#E5A93B]'
-                : 'bg-[#0D1014] border-[#37404E] text-[#9BA5B4] hover:text-[#ECEFF4]'
-            }`}
-          >
-            {snapMode ? 'Khóa nấc · Bật' : 'Kéo tự do'}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectDetent('seated')}
-            className="px-3 py-1.5 text-xs font-mono border border-[#37404E] text-[#ECEFF4] hover:border-[#E5A93B] hover:text-[#E5A93B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Cắm kín · Seat
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleSnapMode}
+              aria-pressed={snapMode}
+              className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                snapMode
+                  ? 'bg-[#EFF4FF] text-[#1D4ED8]'
+                  : 'bg-[#ECEFF4] text-[#5C6470] hover:text-[#111318]'
+              }`}
+            >
+              {snapMode ? 'Khớp nấc' : 'Kéo tự do'}
+            </button>
+
+            <div className="inline-flex rounded-lg bg-[#ECEFF4] p-0.5" role="group" aria-label="Loại jack">
+              {(['TRS', 'TRRS'] as ConnectorType[]).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => onChangeConnector(c)}
+                  className={`px-2.5 py-1 min-h-[32px] text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                    connector === c ? 'bg-white text-[#111318] shadow-xs' : 'text-[#5C6470]'
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            {isTrrs && (
+              <div className="inline-flex rounded-lg bg-[#ECEFF4] p-0.5" role="group" aria-label="Chuẩn dây">
+                {(['CTIA', 'OMTP'] as WiringStandard[]).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => onChangeWiring(w)}
+                    className={`px-2.5 py-1 min-h-[32px] text-xs font-medium rounded-md transition-all whitespace-nowrap cursor-pointer ${
+                      wiring === w ? 'bg-white text-[#111318] shadow-xs' : 'text-[#5C6470]'
+                    }`}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Live pole contact readout table */}
-      <div className="grid grid-cols-2 md:grid-cols-4 border-t border-[#262C36] divide-y md:divide-y-0 md:divide-x divide-[#262C36] bg-[#0D1014]">
-        {poleRows.map((pole) => {
-          const meta = CONTACT_META[pole.status];
+      {/* 7 clean, one-tap presets */}
+      <div
+        className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2"
+        role="group"
+        aria-label="Chọn nhanh trạng thái cắm jack"
+      >
+        {FAULT_PRESETS.map((preset) => {
+          const active = activePresetId === preset.id;
           return (
-            <div key={pole.key} className="px-3.5 py-2.5 flex flex-col gap-0.5">
-              <div className="flex items-center justify-between text-[11px] font-mono text-[#7C8798]">
-                <span>{pole.name}</span>
-                <span>{pole.signal}</span>
-              </div>
-              <div className={`text-xs font-mono font-medium ${meta.colorClass}`}>
-                <span aria-hidden="true" className="mr-1.5">
-                  {meta.glyph}
-                </span>
-                {meta.label}
-              </div>
-            </div>
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => onSelectPreset(preset)}
+              className={`px-3 py-2.5 min-h-[44px] text-sm font-medium rounded-xl transition-all whitespace-nowrap cursor-pointer ${
+                active
+                  ? 'bg-[#111318] text-white shadow-sm'
+                  : 'bg-[#F5F6F8] text-[#323842] hover:bg-[#EBEEF3]'
+              }`}
+            >
+              {preset.label}
+            </button>
           );
         })}
       </div>

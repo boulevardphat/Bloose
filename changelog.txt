@@ -65,3 +65,13 @@
   - `api/auth/url.ts`, `api/auth/callback.ts`, `api/auth/status.ts`, `api/auth/logout.ts`, `api/spotify/token.ts`, `api/spotify/search.ts`, `api/spotify/play.ts`: Tách giá trị đầu tiên của `x-forwarded-host`/`x-forwarded-proto` nếu có dấu phẩy, bọc `decodeURIComponent` trong `try/catch` tránh lỗi 500 từ cookie lạ, đổi cookie `oauth_state_nonce` sang `Path=/`, giữ hiển thị lỗi khi `!window.opener`, phát hiện HTTP 403 tài khoản chưa thêm vào User Management và trả chi tiết lỗi gốc từ Spotify / lý do xác thực state không hợp lệ.
   - `src/components/SpotifyPanel.tsx`: Hiển thị rõ lỗi HTTP nếu `/api/auth/status` hoặc `/api/auth/url` lỗi, hiển thị biến môi trường nào đang thiếu (`SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`), hiển thị đúng `redirectUri` server gửi đi và nhắc kiểm tra mục User Management trên Spotify Developer Dashboard.
 
+## Lần 10 — Đổi tên sang Bloose, bỏ Spotify, thiết kế lại Light Mode tối giản và khử vang Live Tab
+- Thời điểm: Follow-up turn (Theo yêu cầu làm gọn sản phẩm, đổi tên Bloose, sang light mode và sửa lỗi vang khi live)
+- Thay đổi:
+  - Xóa toàn bộ tính năng Spotify OAuth: `src/components/SpotifyPanel.tsx`, `src/lib/oauthOrigin.ts`, `server/oauthHelpers.ts`, `api/auth/*`, `api/spotify/*`, route Spotify trong `server.ts`, biến môi trường trong `.env.example`, rewrite `/auth/callback` trong `vercel.json`.
+  - Xóa các khối giao diện rườm rà: `DspControlDeck.tsx`, `EquivalentCircuit.tsx`, `OscilloscopeTray.tsx`, `ReferenceSection.tsx`, `SourceToolbar.tsx`.
+  - Đổi tên dự án sang **Bloose**: `metadata.json`, `index.html`, `server.ts`, `api/youtube-audio.ts`, tên file xuất WAV (`bloose-*.wav`).
+  - Thiết kế lại toàn bộ giao diện Light Mode thoáng đãng, tối ưu mobile và desktop (`src/index.css`, `src/components/JackStage.tsx`, `src/components/SourceDock.tsx`, `src/App.tsx`): nền `#F5F6F8`, thẻ trắng mềm `#FFFFFF`, điểm nhấn xanh cobalt `#2563EB`, typography `Plus Jakarta Sans` + `DM Sans` + `IBM Plex Mono`, jack 3.5 mm SVG kéo mượt hỗ trợ cảm ứng (`touch-action: none`), 7 nút chọn nhanh, 4 tab nguồn (`Nhạc mẫu`, `Tệp nhạc`, `YouTube`, `Live Tab`).
+  - Khử vang khi Live Audio: `AudioContext({ latencyHint: 'interactive' })` trong `src/lib/jackAudioEngine.ts`, bật `suppressLocalAudioPlayback: true`, `selfBrowserSurface: 'exclude'`, `systemAudio: 'exclude'` và `channelCount: { ideal: 2 }` trong `getDisplayMedia`, kèm fallback an toàn và kiểm tra `getSettings().suppressLocalAudioPlayback` để nhắc mute tab nguồn nếu trình duyệt không tự tắt tiếng gốc.
+
+

@@ -1,4 +1,4 @@
-import type { BypassMode, DspMatrixParams, LiveTelemetry } from '../types/audio';
+import type { BypassMode, DspMatrixParams } from '../types/audio';
 
 export class JackAudioEngine {
   private ctx: AudioContext | null = null;
@@ -7,6 +7,7 @@ export class JackAudioEngine {
   private liveStream: MediaStream | null = null;
   private liveStreamNode: MediaStreamAudioSourceNode | null = null;
 
+  private inSplitNode: ChannelSplitterNode | null = null;
   private masterGain: GainNode | null = null;
   private dryGain: GainNode | null = null;
   private wetGain: GainNode | null = null;
@@ -21,11 +22,6 @@ export class JackAudioEngine {
   private crackleGain: GainNode | null = null;
   private crackleSource: AudioBufferSourceNode | null = null;
 
-  private inAnalyserL: AnalyserNode | null = null;
-  private inAnalyserR: AnalyserNode | null = null;
-  private outAnalyserL: AnalyserNode | null = null;
-  private outAnalyserR: AnalyserNode | null = null;
-
   private isPlaying = false;
   private startOffset = 0;
   private startedAt = 0;
@@ -34,15 +30,13 @@ export class JackAudioEngine {
   private currentBypass: BypassMode = 'B';
   private currentVolume = 0.8;
 
-  private inBufL = new Float32Array(512);
-  private inBufR = new Float32Array(512);
-  private outBufL = new Float32Array(512);
-  private outBufR = new Float32Array(512);
-
   public ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtx();
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      // Low-latency interactive hint minimizes delay during Live Tab capture
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
       this.buildGraph(this.ctx);
     }
     if (this.ctx.state === 'suspended') {
@@ -55,14 +49,6 @@ export class JackAudioEngine {
     const inputSplit = ctx.createChannelSplitter(2);
     const inputMerge = ctx.createChannelMerger(2);
 
-    this.inAnalyserL = ctx.createAnalyser();
-    this.inAnalyserR = ctx.createAnalyser();
-    this.inAnalyserL.fftSize = 1024;
-    this.inAnalyserR.fftSize = 1024;
-    this.inAnalyserL.smoothingTimeConstant = 0.5;
-    this.inAnalyserR.smoothingTimeConstant = 0.5;
-
-    // 2x2 Matrix nodes
     this.g11 = ctx.createGain();
     this.g12 = ctx.createGain();
     this.g21 = ctx.createGain();
@@ -81,22 +67,12 @@ export class JackAudioEngine {
 
     const wetMerge = ctx.createChannelMerger(2);
 
-    // Dry (A) / Wet (B) crossfade buses
     this.dryGain = ctx.createGain();
     this.wetGain = ctx.createGain();
     this.dryGain.gain.value = this.currentBypass === 'A' ? 1 : 0;
     this.wetGain.gain.value = this.currentBypass === 'B' ? 1 : 0;
 
-    // Master bus & safety limiter
     const bus = ctx.createGain();
-    const outSplit = ctx.createChannelSplitter(2);
-    this.outAnalyserL = ctx.createAnalyser();
-    this.outAnalyserR = ctx.createAnalyser();
-    this.outAnalyserL.fftSize = 1024;
-    this.outAnalyserR.fftSize = 1024;
-    this.outAnalyserL.smoothingTimeConstant = 0.45;
-    this.outAnalyserR.smoothingTimeConstant = 0.45;
-
     const limiter = ctx.createDynamicsCompressor();
     limiter.threshold.value = -1.5;
     limiter.knee.value = 6;
@@ -107,10 +83,7 @@ export class JackAudioEngine {
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.currentVolume;
 
-    // Wire Input tap
     this.inSplitNode = inputSplit;
-    inputSplit.connect(this.inAnalyserL, 0);
-    inputSplit.connect(this.inAnalyserR, 1);
 
     // Dry path (A)
     inputSplit.connect(inputMerge, 0, 0);
@@ -118,7 +91,7 @@ export class JackAudioEngine {
     inputMerge.connect(this.dryGain);
     this.dryGain.connect(bus);
 
-    // Wet DSP path (B): 2x2 Matrix
+    // Wet DSP path (B)
     inputSplit.connect(this.g11, 0);
     inputSplit.connect(this.g12, 1);
     inputSplit.connect(this.g21, 0);
@@ -137,7 +110,7 @@ export class JackAudioEngine {
     this.dropoutGain.connect(this.wetGain);
     this.wetGain.connect(bus);
 
-    // Contact oxidation crackle generator (injected into wet path)
+    // Subtle oxidation crackle injected only into wet path
     this.crackleGain = ctx.createGain();
     this.crackleGain.gain.value = 0;
     const crackleFilter = ctx.createBiquadFilter();
@@ -148,22 +121,10 @@ export class JackAudioEngine {
     this.crackleGain.connect(this.wetGain);
     this.startCrackleLoop(ctx, crackleFilter);
 
-    // Output analysers + limiter
-    bus.connect(outSplit);
-    outSplit.connect(this.outAnalyserL, 0);
-    outSplit.connect(this.outAnalyserR, 1);
-
     bus.connect(limiter);
     limiter.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
-
-    this.inBufL = new Float32Array(this.inAnalyserL.fftSize);
-    this.inBufR = new Float32Array(this.inAnalyserR.fftSize);
-    this.outBufL = new Float32Array(this.outAnalyserL.fftSize);
-    this.outBufR = new Float32Array(this.outAnalyserR.fftSize);
   }
-
-  private inSplitNode: ChannelSplitterNode | null = null;
 
   private startCrackleLoop(ctx: AudioContext, dest: AudioNode): void {
     const len = ctx.sampleRate * 3;
@@ -171,7 +132,6 @@ export class JackAudioEngine {
     for (let ch = 0; ch < 2; ch++) {
       const data = noiseBuf.getChannelData(ch);
       for (let i = 0; i < len; i++) {
-        // Sparse sharp micro-pops + subtle hiss simulating oxidized jack scraping
         const r = Math.random();
         if (r > 0.9985) {
           data[i] = (Math.random() * 2 - 1) * 0.85;
@@ -234,10 +194,6 @@ export class JackAudioEngine {
       }
       this.liveStream = null;
     }
-  }
-
-  public isLiveStreamActive(): boolean {
-    return this.liveStream !== null;
   }
 
   public getBuffer(): AudioBuffer | null {
@@ -304,10 +260,6 @@ export class JackAudioEngine {
     return (this.startOffset + (this.ctx.currentTime - this.startedAt)) % this.buffer.duration;
   }
 
-  public getDuration(): number {
-    return this.buffer?.duration ?? 0;
-  }
-
   public getIsPlaying(): boolean {
     return this.isPlaying;
   }
@@ -318,7 +270,7 @@ export class JackAudioEngine {
         this.sourceNode.stop();
         this.sourceNode.disconnect();
       } catch {
-        // Ignore already stopped source
+        // ignore
       }
       this.sourceNode = null;
     }
@@ -337,6 +289,11 @@ export class JackAudioEngine {
       const now = this.ctx.currentTime;
       this.dryGain.gain.setTargetAtTime(mode === 'A' ? 1 : 0, now, 0.015);
       this.wetGain.gain.setTargetAtTime(mode === 'B' ? 1 : 0, now, 0.015);
+    }
+    if (this.currentParams && this.crackleGain && this.ctx) {
+      const effectiveCrackle =
+        this.isPlaying && mode === 'B' ? this.currentParams.crackleLevel * 0.35 : 0;
+      this.crackleGain.gain.setTargetAtTime(effectiveCrackle, this.ctx.currentTime, 0.03);
     }
   }
 
@@ -364,7 +321,8 @@ export class JackAudioEngine {
       tc,
     );
 
-    const effectiveCrackle = this.isPlaying && this.currentBypass === 'B' ? params.crackleLevel * 0.35 : 0;
+    const effectiveCrackle =
+      this.isPlaying && this.currentBypass === 'B' ? params.crackleLevel * 0.35 : 0;
     this.crackleGain?.gain.setTargetAtTime(effectiveCrackle, now, 0.03);
 
     this.scheduleDropoutLoop();
@@ -405,79 +363,9 @@ export class JackAudioEngine {
     this.dropoutTimer = window.setTimeout(tick, 100);
   }
 
-  public sampleWaveforms(): {
-    inL: Float32Array;
-    inR: Float32Array;
-    outL: Float32Array;
-    outR: Float32Array;
-    telemetry: LiveTelemetry;
-  } {
-    if (this.inAnalyserL && this.inAnalyserR && this.outAnalyserL && this.outAnalyserR) {
-      this.inAnalyserL.getFloatTimeDomainData(this.inBufL);
-      this.inAnalyserR.getFloatTimeDomainData(this.inBufR);
-      this.outAnalyserL.getFloatTimeDomainData(this.outBufL);
-      this.outAnalyserR.getFloatTimeDomainData(this.outBufR);
-    }
-
-    let peakL = 0;
-    let peakR = 0;
-    let sumMidSq = 0;
-    let sumSideSq = 0;
-    let sumInMidSq = 0;
-    let sumLR = 0;
-    let sumLL = 0;
-    let sumRR = 0;
-    const n = this.outBufL.length;
-
-    for (let i = 0; i < n; i++) {
-      const l = this.outBufL[i];
-      const r = this.outBufR[i];
-      const al = Math.abs(l);
-      const ar = Math.abs(r);
-      if (al > peakL) peakL = al;
-      if (ar > peakR) peakR = ar;
-
-      const mid = (l + r) * 0.5;
-      const side = (l - r) * 0.5;
-      sumMidSq += mid * mid;
-      sumSideSq += side * side;
-
-      const inMid = (this.inBufL[i] + this.inBufR[i]) * 0.5;
-      sumInMidSq += inMid * inMid;
-
-      sumLR += l * r;
-      sumLL += l * l;
-      sumRR += r * r;
-    }
-
-    const toDb = (val: number) => (val < 1e-5 ? -60 : Math.max(-60, Math.min(6, 20 * Math.log10(val))));
-    const midRms = Math.sqrt(sumMidSq / n);
-    const sideRms = Math.sqrt(sumSideSq / n);
-    const inMidRms = Math.sqrt(sumInMidSq / n);
-    const denom = Math.sqrt(sumLL * sumRR);
-    const correlation = denom > 1e-7 ? Math.max(-1, Math.min(1, sumLR / denom)) : 0;
-
-    const centerReductionDb =
-      inMidRms > 0.005 ? Math.max(-48, Math.min(12, 20 * Math.log10(Math.max(1e-4, midRms) / inMidRms))) : 0;
-
-    return {
-      inL: this.inBufL,
-      inR: this.inBufR,
-      outL: this.outBufL,
-      outR: this.outBufR,
-      telemetry: {
-        peakLeftDb: toDb(peakL),
-        peakRightDb: toDb(peakR),
-        midLevel: Math.min(1, midRms * 2.8),
-        sideLevel: Math.min(1, sideRms * 2.8),
-        correlation,
-        centerReductionDb,
-      },
-    };
-  }
-
   public dispose(): void {
     this.clearDropoutTimer();
+    this.disconnectLiveStream();
     this.stopSourceOnly();
     if (this.crackleSource) {
       try {

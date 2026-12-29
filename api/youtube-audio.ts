@@ -148,7 +148,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (isDownload) {
-      res.setHeader('Content-Disposition', `attachment; filename="jacklab-${videoId}.${chosen.ext}"`);
+      res.setHeader('Content-Disposition', `attachment; filename="bloose-${videoId}.${chosen.ext}"`);
     }
     res.end(Buffer.from(arrayBuf));
   } catch {
